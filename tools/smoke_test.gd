@@ -23,6 +23,7 @@ func _process(_d: float) -> bool:
 		stage = 1
 		G = root.get_node("Game")
 		D = root.get_node("DB")
+		root.get_node("Lang").lang = "zh"      # 断言比对的是中文文本；只改内存，不动玩家的设置
 		G.autopilot = true
 		_data()
 		_world_sim()
@@ -59,8 +60,8 @@ func _process(_d: float) -> bool:
 				print("失败项：%d" % fails)
 				quit(fails)
 				return true
-		elif Engine.get_physics_frames() - start_frame > 60 * 300:
-			check(false, "3D 战斗在 300 秒内结束")
+		elif Engine.get_physics_frames() - start_frame > 60 * 900:
+			check(false, "3D 战斗在 900 秒内结束")
 			quit(1)
 			return true
 	return false
@@ -227,7 +228,7 @@ func _court() -> void:
 	for i in 4:
 		G._free_gens_month()
 	check(G.gens[mg[1]].city == "陈留" and G.gens[mg[0]].city == "陈留", "奉召的将领沿己方城池赶到身边（%s 现于%s）" % [mg[1], G.gens[mg[1]].city])
-	check(G.act_move("濮阳") == "" and G.gens[mg[2]].city == "濮阳" and G.gens[mg[0]].city == "陈留", "你动身时随驾者同行，太守留守")
+	check(G.enter_city("濮阳") == "" and G.gens[mg[2]].city == "濮阳" and G.gens[mg[0]].city == "陈留", "你动身时随驾者同行，太守留守")
 	_auto_pending()
 	G.player.city = "陈留"
 	for g in mg:
@@ -241,7 +242,8 @@ func _court() -> void:
 	if G.cities["洛阳"].f != "player":
 		G.cities["陈留"].troops = 60000
 		G.player.hp = 100
-		check(G.act_attack("洛阳") == "" and not G.pending_battle.att_gens.has(mg[0]) and G.pending_battle.att_gens.size() >= 2, "亲征的将领名单来自随驾者 %s" % str(G.pending_battle.att_gens))
+		G.player.in_city = true
+		check(G.act_siege("洛阳") == "" and not G.pending_battle.att_gens.has(mg[0]) and G.pending_battle.att_gens.size() >= 2, "亲征的将领名单来自随驾者 %s" % str(G.pending_battle.att_gens))
 		var went: Array = G.pending_battle.att_gens.duplicate()
 		var rr: Dictionary = {"winner": 0, "att_left": 30000, "def_left": 0, "kills": 1, "gen_kills": 0, "hp_pct": 1.0, "player_down": false}
 		G.finish_battle(rr)
@@ -279,7 +281,7 @@ func _diplo() -> void:
 	G.cities[t].troops = 800
 	check(G.odds("陈留", t, G.dispatch_gens("陈留")) > 1.5 and G.dispatch_gens("陈留").size() == 3, "遣将胜算估计：%s" % G.odds_text(G.odds("陈留", t, G.dispatch_gens("陈留"))))
 	var msg: String = G.act_dispatch(t)
-	_auto_pending()
+	_march()
 	check(msg == "" and G.cities[t].f == "player" and str(G.notices).contains("捷报"), "遣将代攻 %s：不经亲自上阵即攻克，并有捷报" % t)
 	check(not G.factions.has(tf) or int(G.dip(tf).rel) < 0, "攻打别家后关系交恶")
 	G.gens["乐进"]["loy"] = 10
@@ -302,12 +304,17 @@ func _diplo() -> void:
 				if G.cities[n].f != "player":
 					G.cities[n].troops = 800
 			G._gov_campaigns()
+		_march()
 		check(G.faction_cities("player").size() > n_city and G.gens["夏侯惇"].city == "陈留", "进取的太守自行出兵拓地（%d → %d 城），本人仍回任" % [n_city, G.faction_cities("player").size()])
 	G.act_stance("夏侯惇")
 	n_city = G.faction_cities("player").size()
 	for i in 20:
 		G._gov_campaigns()
-	check(G.faction_cities("player").size() == n_city, "固守的太守不擅自出兵")
+	var marching := 0
+	for wp in root.get_node("World").parties:
+		if wp.kind == "army" and wp.f == "player":
+			marching += 1
+	check(marching == 0 and G.faction_cities("player").size() == n_city, "固守的太守不擅自出兵")
 	# 结盟
 	G.notices.clear()
 	var af := ""
@@ -338,7 +345,7 @@ func _diplo() -> void:
 	G.player.city = mc
 	G.player.hp = 100
 	G.cities[mc].troops = 50000
-	check(G.act_attack(ac).contains("盟友") and G.act_dispatch(ac).contains("盟友") and G.pending_battle == null, "盟约期内不能攻打盟友")
+	check(G.act_siege(ac).contains("盟友") and G.act_dispatch(ac).contains("盟友") and G.pending_battle == null, "盟约期内不能攻打盟友")
 	var hit := false
 	for c in G.faction_cities("player"):
 		G.cities[c].troops = 300
@@ -387,39 +394,76 @@ func _items() -> void:
 	var gold0 := int(G.player.gold)
 	G.add_item("qinglong")
 	check(int(G.player.gold) == gold0 + 200 and G.player.items.count("qinglong") == 1, "重复物品折成军资")
+	check(G.weapon_slots() == ["iron_dao", "wood_spear", "qinglong"] and G.shield_id() == "wood_shield", "新得的兵器放进空着的第四格，盾占一格")
 	G.equip_press("qinglong")
-	check(G.weapon_slots() == ["qinglong", "iron_dao"], "点一下装到主手，原主手退到副手")
-	G.equip_press("qinglong")
-	check(G.weapon_slots() == ["iron_dao", "qinglong"], "再点换到副手")
-	G.equip_press("qinglong")
-	check(G.weapon_slots() == ["iron_dao"], "再点卸下")
+	check(G.weapon_slots() == ["iron_dao", "wood_spear"], "再点一下取下")
+	G.equip_press("hunt_bow")
+	check(not G.weapon_slots().has("hunt_bow") and G.arrows_total() == 0, "只带弓不带箭，开不了弓")
+	G.equip_press("wood_spear")
+	G.equip_press("arrows")
+	check(G.weapon_slots() == ["iron_dao", "hunt_bow"] and G.arrows_total() == 30, "弓和箭各占一格（箭 %d 支）" % G.arrows_total())
+	G.equip_press("arrows")
+	G.equip_press("hunt_bow")
+	G.equip_press("wood_spear")
+	check(G.weapon_slots() == ["iron_dao", "wood_spear"], "换回刀枪")
 	G.add_item("chitu")
 	G.add_item("mingguang")
 	check(G.player.eq.horse == "chitu" and G.player.eq.armor == "mingguang", "空栏位自动装上坐骑与铠甲")
 	check(G.random_item("weapon", "ji", 3, 3) == "", "吕布在世时方天画戟不会流落民间")
-	check(G.act_drill() != "", "没有亲兵不能操练")
+	check(G.squad_size() == 10 and G.squad_cap() == 100, "入伍带 10 人，统率 10 时至多带 100 人")
 	G.player.rank = 3
+	G.grant_squad()
 	var all5: bool = G.act_drill() == ""
 	var has_cav := false
 	for e in G.player.squad:
 		all5 = all5 and int(e.xp) == 5
 		has_cav = has_cav or e.k == "cav"
-	check(all5 and G.player.squad.size() == 20 and has_cav, "操练：20 名亲兵每人 +5 经验，名册里有骑兵")
+	var cap3: int = G.squad_cap()
+	check(all5 and G.player.squad.size() == cap3 and cap3 == 100 and has_cav, "操练：%d 名随军每人 +5 经验，名册里有骑兵" % cap3)
 	_auto_pending()
 	# 个体结算：0 号斩 5 人晋级，1 号阵亡换新兵，2 号没上阵不变
 	var s0: Dictionary = G.player.squad[0]
 	var n1: String = G.player.squad[1].name
 	G.player.squad[1].xp = 200
 	var k1: String = G.player.squad[1].k
+	G.wound_p = 1.0
+	G.apply_squad([{"i": 2, "alive": false, "kills": 0}], true)
+	check(G.squad_size() == cap3 and G.wounded_size() == 1 and G.fit_size() == cap3 - 1, "倒下的人负伤：留在名册上，但上不了阵")
+	G._heal(20.0)
+	check(G.wounded_size() == 0, "养好了伤，又能上阵")
+	G.squad_note = ""
+	G.wound_p = 0.0
 	G.apply_squad([{"i": 0, "alive": true, "kills": 5}, {"i": 1, "alive": false, "kills": 2}], true)
+	G.wound_p = -1.0
 	check(int(s0.xp) == 5 + 4 + 30 + 3 and G.level_of(int(s0.xp)) == 1 and int(s0.kills) == 5, "活下来的按各自斩获得经验并晋级（%s：%s）" % [s0.name, G.soldier_rank(s0)])
-	check(int(G.player.squad[1].xp) == 0 and G.player.squad[1].k == k1 and int(G.player.squad[2].xp) == 5, "阵亡的老兵由同兵种新兵顶替，没上阵的不变")
+	var still := false
+	for e in G.player.squad:
+		still = still or e.name == n1 and int(e.xp) == 200
+	check(G.player.squad.size() == cap3 - 1 and not still and k1 != "" and int(G.player.squad[1].xp) == 5, "阵亡的从名册除名（余 %d 人），没上阵的不变" % G.player.squad.size())
+	# 花钱募兵：有人应募、有钱、没满员才招得到
+	G.player.city = "洛阳"
+	G.player.in_city = true
+	G.player.gold = 0
+	check(G.act_hire("spear") != "" and G.player.squad.size() == cap3 - 1, "没钱招不到兵")
+	G.player.gold = 100
+	var vol0: int = G.volunteers()
+	check(G.act_hire("spear") == "" and G.player.squad.size() == cap3 and int(G.player.gold) == 90 and G.volunteers() == vol0 - 1, "花 10 金招一名长枪兵，应募的少一人")
+	check(G.act_hire("dao").contains("已满"), "满员后不能再招")
+	G.player.squad.pop_back()
 	check(G.squad_note.contains("阵亡 1 人") and G.squad_note.contains("晋级 1 人"), "战报：%s" % G.squad_note)
 	G.squad_note = ""
-	G.player.rank = 2
-	check(G.squad().size() == 12 and G.player.squad.has(s0), "降衔裁员先裁资历浅的，老兵留下")
+	var l0: int = int(G.player.lead)
+	G.player.lead = 5
+	check(G.squad().size() == 50 and G.squad_cap() == 50 and G.player.squad.has(s0), "统率降了先裁资历浅的，老兵留下")
+	G.player.lead = l0
+	G.gain_lead(5)
+	check(G.squad_cap() == cap3 + 50 and int(G.player.lead) == l0 + 5, "统率涨 5，能多带 50 人")
+	G.player.lead = l0
+	G.player.gold = 1000
+	var before_n: int = G.player.squad.size()
+	check(G.act_hire("dao", 10) == "" and G.player.squad.size() == before_n + mini(10, G.squad_cap() - before_n), "一次招十名")
 	G.player.rank = 3
-	G.squad()
+	G.grant_squad()
 	# 军队训练度：打胜仗涨，补新兵被冲淡，练兵有上限
 	var c0: String = G.player.city
 	G.cities[c0]["vet"] = 2.0
@@ -449,8 +493,31 @@ func _items() -> void:
 	G.player.eq.w1 = "iron_dao"
 	G.player.eq.w2 = "qinglong"
 	G.sell_item("iron_dao")
-	check(G.weapon_slots() == ["qinglong"] and G.sell_item("iron_dao") == 0, "卖掉主手后副手顶上；没有的东西卖不了")
+	check(G.weapon_slots()[0] == "qinglong" and not G.weapon_slots().has("iron_dao") and G.sell_item("iron_dao") == 0, "卖掉第一格后轮到下一件；没有的东西卖不了")
 	G.add_item("chitu")
+	G.notices.clear()
+	# 装备栏位、护甲、负重与市集
+	check(G.shield_id() == "wood_shield" and G.player.eq.head == "head_wrap", "开局带木盾与帻巾")
+	var a0: Dictionary = G.armor_total()
+	G.add_item("doumou")
+	G.equip_press("doumou")
+	G.add_item("iron_greaves")
+	G.equip_press("iron_greaves")
+	var a1: Dictionary = G.armor_total()
+	check(int(a1.head) == 34 and int(a1.legs) == 22 and int(a1.body) == 40 and int(a1.head) > int(a0.head), "头盔、身甲、胫甲各算各的护甲 %s" % str(a1))
+	var ws: Dictionary = G.wstats("qinglong")
+	var ws2: Dictionary = G.wstats("wood_spear")
+	check(int(ws.cut) > int(ws.prc) and int(ws2.prc) > int(ws2.cut) and int(ws.spd) < int(ws2.spd), "大刀利于斩、长枪利于刺，重兵器出手慢 %s / %s" % [str(ws), str(ws2)])
+	check(G.load_weight() > 10.0 and G.enc_mult() <= 1.0 and G.enc_mult() >= 0.8, "负重 %.1f，脚力 %d%%" % [G.load_weight(), roundi(G.enc_mult() * 100)])
+	G.player.city = "洛阳"
+	G.player.in_city = true
+	var stock: Array = G.market("洛阳")
+	check(stock.size() >= 4 and G.market("洛阳") == stock, "洛阳市集有货 %d 件，同月不变" % stock.size())
+	G.player.gold = 0
+	check(G.act_buy(stock[0]) != "" and not G.has_item(stock[0]), "没钱买不了")
+	G.player.gold = 5000
+	var price: int = G.buy_price(stock[0])
+	check(G.act_buy(stock[0]) == "" and G.has_item(stock[0]) and int(G.player.gold) == 5000 - price and not G.market("洛阳").has(stock[0]), "买下 %s，花 %d，货架上少一件" % [G.item_name(stock[0]), price])
 	G.notices.clear()
 	# 存档往返
 	G.autopilot = false
@@ -462,7 +529,7 @@ func _items() -> void:
 	G.save_game()
 	var items: Array = G.player.items.duplicate()
 	G.new_game()
-	check(G.load_game() and G.player.items == items and G.player.eq.horse == "chitu" and int(G.player.squad[0].xp) == 42 and G.player.squad.size() == 20, "行囊与亲兵名册可存读")
+	check(G.load_game() and G.player.items == items and G.player.eq.horse == "chitu" and int(G.player.squad[0].xp) == 42 and G.player.squad.size() == G.squad_cap(), "行囊与亲兵名册可存读")
 	G.autopilot = true
 	# 多栏位：存到 3 号，改动后再存 1 号，两边互不影响
 	G.autopilot = false
@@ -559,6 +626,22 @@ func _world_sim() -> void:
 		check(bad == 0, "%d 年推演后城池归属与兵力合法" % years)
 
 
+# 让路上的大军走到地方（只推进行军，不跨月，免得无关的 AI 另起战端）
+func _march() -> void:
+	var W = root.get_node("World")
+	var guard := 0
+	while guard < 400:
+		guard += 1
+		var any := false
+		for wp in W.parties:
+			if wp.kind == "army":
+				any = true
+		if not any:
+			break
+		W.step(0.5)
+		_auto_pending()
+
+
 func _auto_pending() -> void:
 	# 用数值结算代替亲自上阵
 	var guard := 0
@@ -566,8 +649,9 @@ func _auto_pending() -> void:
 		guard += 1
 		var b: Dictionary = G.pending_battle
 		var r: Dictionary = G.auto_resolve(b)
-		if b.type == "bandit":
+		if b.type == "bandit" or b.type == "field":
 			r.winner = 1
+			r["def_left"] = G.party_men()
 		r.kills = 3
 		r.hp_pct = 0.8
 		G.finish_battle(r)
@@ -580,13 +664,25 @@ func _career() -> void:
 	check(G.enlist("邺") == "" and G.player.f == "韩馥", "投军")
 	check(G.act_train() == "" and int(G.player.war) > 30, "训练")
 	_auto_pending()
-	check(G.act_bandit() == "" and G.pending_battle != null, "剿匪生成战斗")
+	var W = root.get_node("World")
+	G.leave_city()
+	check(not G.player.in_city and W.move_player(Vector2(1, 0), 1.0) and W.player_pos().x > float(G.cities["邺"].lon), "出城行军")
+	W.parties.clear()
+	var bp: Dictionary = W.add("bandit", "", "山贼", W.player_pos(), 8)
+	W.step(0.1)
+	check(W.encounter == bp, "撞上山贼触发遭遇")
+	G.fight_party(bp)
+	check(G.pending_battle != null and G.pending_battle.type == "bandit", "遭遇生成野战")
 	_auto_pending()
-	check(int(G.player.merit) > 0, "剿匪得功勋")
+	check(int(G.player.merit) > 0 and W.find(int(bp.id)) == null, "击溃山贼得功勋，贼伙消失")
+	check(G.enter_city("邺") == "" and G.player.in_city, "回城")
+	var hp: Dictionary = W.add("patrol", "袁绍", "颜良", W.player_pos(), 30, {"home": "南皮", "gens": ["颜良"]})
+	check(W.hostile(hp) == G.borders("袁绍", "韩馥") and not G.hostile("韩馥") and G.can_enter("邺"), "接壤的别家部队是敌人，本国不是")
+	W.remove(hp)
 	G.notices.clear()
 	G.player.merit = 2000
 	G.check_rank()
-	check(int(G.player.rank) == 5 and G.squad_size() == 40, "积功升至将军")
+	check(int(G.player.rank) == 5 and G.squad_size() >= 30, "积功升至将军（主公逐级拨兵，现有 %d 人）" % G.squad_size())
 	# 领兵强攻一座邻城，直到拿下受封太守
 	var tries := 0
 	while not G.is_gov() and tries < 300:
@@ -600,9 +696,11 @@ func _career() -> void:
 			if G.cities[n].f != G.player.f:
 				tgt = n
 		G.player.hp = 100
+		G.player.in_city = true
 		if tgt != "":
 			G.cities[c].troops = 60000
-			if G.act_attack(tgt) == "":
+			if G.act_siege(tgt) == "":
+				G.pending_battle.att_troops = 100000      # 自检只验流程：当作兵力充足
 				_auto_pending()
 				continue
 		G.act_rest()
@@ -635,10 +733,12 @@ func _career() -> void:
 			if t2 == "":
 				# 四邻都是自己人，换个前线城
 				for n in G.adj[c2]:
-					G.act_move(n)
+					G.enter_city(n)
 					break
 				continue
-			G.act_attack(t2)
+			G.player.in_city = true
+			if G.act_siege(t2) == "":
+				G.pending_battle.att_troops = 100000
 		_auto_pending()
 		check(G.player.hegemon, "坐拥十城成为霸主（%d 城）" % G.faction_cities("player").size())
 		print("    before=%d" % before)
@@ -656,6 +756,7 @@ func _start_battle(kind: String) -> void:
 	G.player.name = "测试"
 	G.enlist("陈留")
 	G.player.rank = 3
+	G.grant_squad()
 	G.player.war = 60
 	G.add_item("xiliang")
 	G.add_item("iron_armor")
@@ -665,7 +766,8 @@ func _start_battle(kind: String) -> void:
 		b.player_side = 0
 		G.pending_battle = b
 	else:
-		G.act_bandit()
+		G.leave_city()
+		G.fight_party(root.get_node("World").add("bandit", "", "山贼", root.get_node("World").player_pos(), 14))
 	G.last_result = null
 	start_frame = Engine.get_physics_frames()
 	battle = load("res://scenes/Battle.tscn").instantiate()

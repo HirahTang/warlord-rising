@@ -1,68 +1,118 @@
 extends Node3D
-# 关节化的人物模型（髋-胸-头、肩-肘-手、髋-膝-脚）+ 基于关键姿势的程序化动作。
-# 模型朝向 -Z。手中兵器沿手部局部 -Z 方向伸出。
+# 人物模型：带骨骼的人体（Quaternius Universal Animation Library，CC0）+ 挂在骨头上的盔甲兵器。
+# 下半身与躯干用动捕动作（站、走、跑、冲刺、翻滚、倒地）；持兵器的双臂按关键姿势做反向运动学，
+# 所以每种兵器、每个方向的劈砍刺挡都能单独设计。模型朝向 -Z，兵器沿 weapon_node 的 -Z 伸出。
+
+const SCENE := preload("res://assets/mannequin/mannequin.gltf")
+const HEAD := preload("res://assets/head/head.gltf")      # MakeHuman 的头，CC0；有五官，脸型可调
+const HORSE := preload("res://assets/horse/horse.fbx")      # Quaternius Farm Animals，CC0
+const HS := 0.3            # 马模型的缩放
+const RIDE_Y := 0.84         # 骑手骨架抬高多少正好坐在鞍上
+const RIG_X := Transform3D(Basis(Vector3(-1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, -1)), Vector3.ZERO)      # 骨架朝 +Z，转过来朝 -Z
 
 static var _meshes := {}
 static var _mats := {}
+static var _body_mats := {}
+static var _shader: Shader
+static var _face_mat: ShaderMaterial
+static var _horse_mesh: ArrayMesh
 
-# 姿势 = [右肩x, 右肩y, 右肩z, 右肘, 右腕, 腰前倾, 腰扭转]
-# 肩x 正值=手臂前举；肩y 正值=向左横摆；肘 正值=屈肘；腕 -PI/2=兵器与前臂成一线
+# 关键姿势：[右腕位置, 兵器指向, 腰扭转(正=向左转), 前倾]。位置与指向都在“胸口坐标”里：
+# 原点在上胸，x 向右、y 向上、z 向前（米）。右肩大约在 (0.19, 0.13, 0)，臂长 0.55。
 const GUARD := {
-	"dao": [0.55, -0.25, 0.15, 1.0, -0.6, 0.05, 0.0],
-	"saber": [0.55, -0.25, 0.15, 1.0, -0.6, 0.05, 0.0],
-	"spear": [0.15, -0.2, 0.1, 1.25, -1.4, 0.05, -0.25],
-	"glaive": [0.4, -0.2, 0.1, 1.0, -0.75, 0.05, -0.2],
-	"ji": [0.4, -0.2, 0.1, 1.0, -0.75, 0.05, -0.2],
-	"bow": [0.2, 0.0, 0.1, 0.5, -0.8, 0.0, 0.0],
+	"1h": [Vector3(0.27, -0.12, 0.26), Vector3(-0.12, 0.72, 0.68), 0.0, 0.03],
+	"2h": [Vector3(0.24, -0.3, 0.02), Vector3(-0.3, 0.3, 0.9), -0.35, 0.05],
+	"bow": [Vector3(0.24, -0.25, 0.12), Vector3(0.0, 0.2, 1.0), 0.0, 0.0],
 }
-# 每招两个关键姿势：[蓄势, 收势]
+const BLOCK := {
+	"1h": [Vector3(0.22, 0.18, 0.38), Vector3(-0.92, 0.38, 0.1), 0.1, 0.0],
+	"2h": [Vector3(0.3, 0.12, 0.3), Vector3(-0.9, 0.42, 0.12), 0.0, 0.0],
+	"bow": [Vector3(0.22, 0.1, 0.3), Vector3(-0.8, 0.5, 0.2), 0.0, 0.0],
+}
+# 每招三个关键姿势：[蓄势, 着力, 收势]
 const ANIMS := {
-	"slash_r": [[1.5, -1.5, 0.0, 0.5, -1.2, 0.0, -0.6], [1.3, 1.0, 0.0, 0.25, -1.3, 0.12, 0.6]],
-	"slash_l": [[1.5, 1.3, 0.0, 0.9, -1.2, 0.0, 0.6], [1.35, -1.3, 0.0, 0.15, -1.3, 0.12, -0.6]],
-	"chop": [[2.9, 0.0, 0.0, 0.7, -0.3, -0.2, 0.0], [0.75, 0.0, 0.0, 0.15, -0.55, 0.35, 0.0]],
-	"upper": [[-0.5, -0.3, 0.0, 0.3, -1.0, 0.25, -0.3], [2.3, 0.2, 0.0, 0.3, -0.9, -0.15, 0.3]],
-	"thrust": [[-0.7, -0.15, 0.0, 1.8, -1.1, 0.0, -0.5], [1.35, 0.1, 0.0, 0.2, -1.55, 0.3, 0.35]],
-	"dash": [[-0.7, -0.15, 0.0, 1.8, -1.1, 0.1, -0.5], [1.4, 0.1, 0.0, 0.1, -1.55, 0.4, 0.35]],
-	"sweep": [[1.2, -1.9, 0.0, 0.3, -1.4, 0.1, -0.9], [1.2, 1.3, 0.0, 0.2, -1.4, 0.2, 0.9]],
-	"spin": [[1.4, -1.2, 0.0, 0.2, -1.4, 0.0, -0.4], [1.4, -0.9, 0.0, 0.15, -1.4, 0.05, -0.2]],
-	"shoot": [[1.5, 0.9, 0.0, 0.2, 0.0, 0.0, -1.0], [1.5, 0.35, 0.0, 2.1, 0.0, 0.0, -1.0]],
-	"power_shot": [[1.5, 0.9, 0.0, 0.2, 0.0, 0.0, -1.0], [1.55, 0.25, 0.0, 2.3, 0.0, -0.08, -1.05]],
+	"1h": {
+		"slash_r": [[Vector3(0.44, 0.24, -0.06), Vector3(0.72, 0.5, -0.48), -0.55, 0.0], [Vector3(0.26, 0.06, 0.5), Vector3(0.15, 0.02, 1.0), 0.1, 0.1], [Vector3(-0.14, -0.06, 0.4), Vector3(-0.9, -0.12, 0.42), 0.6, 0.12]],
+		"slash_l": [[Vector3(-0.12, 0.26, 0.2), Vector3(-0.8, 0.5, -0.32), 0.55, 0.0], [Vector3(0.2, 0.08, 0.5), Vector3(-0.1, 0.03, 1.0), -0.05, 0.1], [Vector3(0.5, -0.04, 0.22), Vector3(0.92, -0.08, 0.38), -0.55, 0.12]],
+		"chop": [[Vector3(0.2, 0.5, -0.04), Vector3(0.08, 0.55, -0.83), -0.1, -0.15], [Vector3(0.2, 0.3, 0.46), Vector3(0.0, 0.45, 0.9), 0.0, 0.12], [Vector3(0.18, -0.22, 0.42), Vector3(0.0, -0.5, 0.86), 0.05, 0.32]],
+		"upper": [[Vector3(0.32, -0.36, -0.06), Vector3(0.2, -0.8, -0.56), -0.3, 0.22], [Vector3(0.26, -0.06, 0.46), Vector3(0.0, -0.2, 0.98), 0.0, 0.05], [Vector3(0.14, 0.46, 0.3), Vector3(-0.12, 0.9, 0.42), 0.3, -0.12]],
+		"thrust": [[Vector3(0.3, 0.02, -0.14), Vector3(0.0, 0.05, 1.0), -0.45, 0.0], [Vector3(0.24, 0.04, 0.3), Vector3(0.0, 0.02, 1.0), 0.0, 0.12], [Vector3(0.16, 0.05, 0.54), Vector3(0.0, 0.0, 1.0), 0.35, 0.28]],
+		"dash": [[Vector3(0.3, 0.02, -0.14), Vector3(0.0, 0.05, 1.0), -0.45, 0.1], [Vector3(0.24, 0.04, 0.3), Vector3(0.0, 0.02, 1.0), 0.0, 0.25], [Vector3(0.14, 0.05, 0.54), Vector3(0.0, 0.0, 1.0), 0.35, 0.4]],
+		"sweep": [[Vector3(0.46, 0.16, -0.1), Vector3(0.85, 0.2, -0.5), -0.8, 0.05], [Vector3(0.26, 0.02, 0.5), Vector3(0.1, 0.0, 1.0), 0.1, 0.15], [Vector3(-0.16, -0.04, 0.38), Vector3(-0.92, -0.05, 0.38), 0.8, 0.18]],
+		"spin": [[Vector3(0.46, 0.1, 0.0), Vector3(0.95, 0.15, 0.2), -0.4, 0.0], [Vector3(0.48, 0.08, 0.1), Vector3(0.95, 0.05, 0.3), -0.3, 0.05], [Vector3(0.46, 0.06, 0.12), Vector3(0.93, 0.0, 0.36), -0.2, 0.05]],
+	},
+	"2h": {
+		"slash_r": [[Vector3(0.4, 0.1, -0.12), Vector3(0.5, 0.6, -0.1), -0.7, 0.0], [Vector3(0.24, -0.12, 0.2), Vector3(0.0, 0.1, 1.0), 0.0, 0.12], [Vector3(-0.02, -0.26, 0.16), Vector3(-0.75, -0.2, 0.62), 0.55, 0.18]],
+		"slash_l": [[Vector3(0.08, 0.16, 0.05), Vector3(-0.72, 0.62, 0.1), 0.6, 0.0], [Vector3(0.22, -0.1, 0.22), Vector3(-0.1, 0.1, 1.0), 0.0, 0.12], [Vector3(0.4, -0.24, 0.08), Vector3(0.72, -0.2, 0.66), -0.6, 0.18]],
+		"chop": [[Vector3(0.26, 0.22, -0.1), Vector3(-0.1, 0.92, -0.2), -0.25, -0.12], [Vector3(0.24, 0.0, 0.16), Vector3(-0.12, 0.5, 0.86), -0.1, 0.12], [Vector3(0.22, -0.34, 0.14), Vector3(-0.12, -0.3, 0.94), 0.0, 0.34]],
+		"upper": [[Vector3(0.32, -0.3, -0.14), Vector3(-0.1, -0.7, 0.7), -0.4, 0.25], [Vector3(0.26, -0.2, 0.1), Vector3(-0.1, -0.1, 1.0), -0.1, 0.1], [Vector3(0.2, 0.06, 0.2), Vector3(-0.15, 0.75, 0.64), 0.2, -0.1]],
+		"thrust": [[Vector3(0.3, -0.2, -0.24), Vector3(-0.14, 0.06, 1.0), -0.6, 0.0], [Vector3(0.24, -0.14, 0.1), Vector3(-0.1, 0.03, 1.0), -0.2, 0.14], [Vector3(0.16, -0.08, 0.42), Vector3(-0.06, 0.0, 1.0), 0.25, 0.3]],
+		"dash": [[Vector3(0.3, -0.2, -0.24), Vector3(-0.14, 0.06, 1.0), -0.6, 0.1], [Vector3(0.24, -0.14, 0.1), Vector3(-0.1, 0.03, 1.0), -0.2, 0.25], [Vector3(0.14, -0.08, 0.44), Vector3(-0.06, 0.0, 1.0), 0.25, 0.42]],
+		"sweep": [[Vector3(0.42, -0.02, -0.18), Vector3(0.7, 0.25, 0.2), -0.95, 0.05], [Vector3(0.24, -0.16, 0.2), Vector3(0.0, 0.02, 1.0), 0.0, 0.16], [Vector3(-0.04, -0.26, 0.14), Vector3(-0.85, -0.08, 0.5), 0.9, 0.2]],
+		"spin": [[Vector3(0.4, -0.06, -0.1), Vector3(0.8, 0.1, 0.55), -0.5, 0.0], [Vector3(0.4, -0.1, 0.0), Vector3(0.82, 0.02, 0.56), -0.4, 0.06], [Vector3(0.4, -0.12, 0.02), Vector3(0.8, 0.0, 0.6), -0.3, 0.06]],
+	},
+	"bow": {      # 弓：位置按身体正前方算（不跟腰转）。搭箭 → 半开 → 满弓
+		"shoot": [[Vector3(-0.04, 0.1, 0.4), Vector3(0.0, 0.0, 1.0), -0.75, 0.0], [Vector3(0.03, 0.11, 0.2), Vector3(0.0, 0.0, 1.0), -0.75, 0.0], [Vector3(0.1, 0.12, -0.02), Vector3(0.0, 0.0, 1.0), -0.75, 0.0]],
+		"power_shot": [[Vector3(-0.04, 0.1, 0.4), Vector3(0.0, 0.0, 1.0), -0.8, 0.0], [Vector3(0.03, 0.11, 0.2), Vector3(0.0, 0.0, 1.0), -0.8, -0.04], [Vector3(0.12, 0.12, -0.06), Vector3(0.0, 0.0, 1.0), -0.8, -0.08]],
+	},
 }
 
+var rig: Node3D
+var skel: Skeleton3D
+var ap: AnimationPlayer
+var body_mi: MeshInstance3D
 var hips: Node3D
 var chest: Node3D
 var head: Node3D
-var thigh_l: Node3D
-var thigh_r: Node3D
-var shin_l: Node3D
-var shin_r: Node3D
-var sh_l: Node3D
-var sh_r: Node3D
-var el_l: Node3D
-var el_r: Node3D
-var hand_l: Node3D
-var hand_r: Node3D
 var weapon_node: Node3D
 var off_node: Node3D
 var shield_node: Node3D
 var back_node: Node3D
-var torso_mat: StandardMaterial3D
 var color := Color.WHITE
 var kind := "soldier"
 var weapon := "dao"
+var wclass := "1h"
 var has_shield := false
 var shield_kind := "round"
 var look := {}
 var two_handed := false
 var phase := 0.0
 var flinch := 0.0
-var cur: Array = [0.5, 0.0, 0.1, 0.8, -0.6, 0.0, 0.0]
+var flash_v := 0.0
+var cur: Array = []
+var cur_clip := ""
+var dead := false
+var roll_t := 0.0
 var mounted := false
 var horse: Node3D
-var horse_neck: Node3D
-var horse_legs: Array = []
-var horse_knees: Array = []
-var _flash: Tween
+var horse_ap: AnimationPlayer
+var horse_skel: Skeleton3D
+var horse_body := -1
+var horse_rest_y := 0.0
+var horse_clip := ""
+var saddle: Node3D
+# 骨头序号
+var b_sp2 := -1
+var b_sp3 := -1
+var b_neck := -1
+var b_ua := [-1, -1]      # 0 右 1 左
+var b_fa := [-1, -1]
+var b_hd := [-1, -1]
+var b_th := [-1, -1]
+var b_sh := [-1, -1]
+var len_ua := 0.28
+var len_fa := 0.27
+var rest_ua := [Basis(), Basis()]
+var rest_fa := [Basis(), Basis()]
+var fingers: Array = []
+var sh_block := 0.0
+var gear := {}            # 玩家：按身上的装备覆盖默认装束
+var shield_ok := true     # 玩家：手里有没有盾
+var face: Array = []      # 脸型参数；空着就按姓名（或随机）生成
+var face_key := ""        # 生成长相的种子（亲兵用名册上的姓名）
+var face_mi: MeshInstance3D
+var cape_mi: MeshInstance3D
+var unarmed := false      # 空手（城里的百姓、逛街时的你）：双臂也交给动捕
 
 
 # ───────────── 网格与材质缓存 ─────────────
@@ -76,7 +126,7 @@ static func box(sz: Vector3) -> Mesh:
 	return _meshes[k]
 
 
-static func cyl(r_top: float, r_bot: float, h: float, seg := 8) -> Mesh:
+static func cyl(r_top: float, r_bot: float, h: float, seg := 14) -> Mesh:
 	var k := "c%f_%f_%f_%d" % [r_top, r_bot, h, seg]
 	if not _meshes.has(k):
 		var m := CylinderMesh.new()
@@ -95,8 +145,8 @@ static func ball(r: float) -> Mesh:
 		var m := SphereMesh.new()
 		m.radius = r
 		m.height = r * 2
-		m.radial_segments = 12
-		m.rings = 7
+		m.radial_segments = 24
+		m.rings = 12
 		_meshes[k] = m
 	return _meshes[k]
 
@@ -107,8 +157,8 @@ static func capsule(r: float, h: float) -> Mesh:
 		var m := CapsuleMesh.new()
 		m.radius = r
 		m.height = h
-		m.radial_segments = 8
-		m.rings = 3
+		m.radial_segments = 14
+		m.rings = 6
 		_meshes[k] = m
 	return _meshes[k]
 
@@ -202,6 +252,165 @@ static func look_for(cul: String, era: String) -> Dictionary:
 	return d
 
 
+static func _body_mat(skin: Color, tunic: Color, pants: Color, boots: Color) -> ShaderMaterial:
+	var k := "%s%s%s%s" % [skin.to_html(false), tunic.to_html(false), pants.to_html(false), boots.to_html(false)]
+	if not _body_mats.has(k):
+		if _shader == null:
+			_shader = Shader.new()
+			_shader.code = """shader_type spatial;
+uniform vec3 skin : source_color;
+uniform vec3 tunic : source_color;
+uniform vec3 pants : source_color;
+uniform vec3 boots : source_color;
+instance uniform float flash = 0.0;
+void fragment() {
+	if (COLOR.a < 0.5) {
+		discard;      // 头部不画：换成有五官的头
+	}
+	vec3 m = COLOR.rgb;
+	float rest = clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0);
+	ALBEDO = skin * m.r + tunic * m.g + pants * m.b + boots * rest;
+	ROUGHNESS = mix(0.9, 0.65, m.r);
+	EMISSION = vec3(flash * 1.6);
+}"""
+		var m := ShaderMaterial.new()
+		m.shader = _shader
+		m.set_shader_parameter("skin", skin)
+		m.set_shader_parameter("tunic", tunic)
+		m.set_shader_parameter("pants", pants)
+		m.set_shader_parameter("boots", boots)
+		_body_mats[k] = m
+	return _body_mats[k]
+
+
+# 脸的材质：顶点色分出嘴唇、眉、须、发；肤色、发色、胡须浓淡按人各异
+static func face_material() -> ShaderMaterial:
+	if _face_mat == null:
+		var sh := Shader.new()
+		sh.code = """shader_type spatial;
+instance uniform vec3 skin : source_color = vec3(0.88, 0.72, 0.56);
+instance uniform vec3 hairc : source_color = vec3(0.1, 0.09, 0.09);
+instance uniform float beard = 0.0;
+instance uniform float fflash = 0.0;
+void fragment() {
+	vec3 c = skin;
+	c = mix(c, skin * vec3(0.86, 0.55, 0.5), COLOR.r * 0.8);
+	c = mix(c, hairc, clamp(COLOR.g * 1.3, 0.0, 1.0) * 0.92);
+	c = mix(c, hairc, COLOR.b * beard);
+	c = mix(c, hairc, COLOR.a);
+	ALBEDO = c;
+	ROUGHNESS = mix(0.62, 0.85, max(COLOR.a, COLOR.g));
+	SSS_STRENGTH = 0.25 * (1.0 - COLOR.a);
+	EMISSION = vec3(fflash * 1.6);
+}"""
+		_face_mat = ShaderMaterial.new()
+		_face_mat.shader = sh
+	return _face_mat
+
+
+# 按种子生成一张脸（十八个脸型参数，各在 -1…1）
+static func random_face(seed_v: int) -> Array:
+	var r := RandomNumberGenerator.new()
+	r.seed = seed_v
+	var out: Array = []
+	for i in 18:
+		out.append(clampf(r.randfn(0.0, 0.36), -0.85, 0.85))
+	out[3] = clampf(float(out[3]) + 0.15, -0.6, 0.9)      # 行伍中人，偏沧桑些
+	return out
+
+
+func set_face(vals: Array) -> void:
+	if face_mi == null:
+		return
+	for i in mini(vals.size(), face_mi.get_blend_shape_count() / 2):
+		var v := clampf(float(vals[i]) + (0.35 if i == 12 else 0.0), -1.0, 1.0)      # 眼睛整体略放大些，免得眯成缝
+		face_mi.set_blend_shape_value(i * 2, maxf(0.0, -v))
+		face_mi.set_blend_shape_value(i * 2 + 1, maxf(0.0, v))
+
+
+# 挂在某根骨头上的一个参考系：骨架站直时，它在模型空间里位于 at、坐标轴与模型一致
+func _frame(bone: String, at: Vector3, scl := Vector3.ONE) -> Node3D:
+	var ba := BoneAttachment3D.new()
+	skel.add_child(ba)
+	ba.bone_name = bone
+	var n := Node3D.new()
+	ba.add_child(n)
+	var g: Transform3D = RIG_X * skel.get_bone_global_rest(skel.find_bone(bone))
+	n.transform = g.affine_inverse() * Transform3D(Basis.from_scale(scl), at)
+	return n
+
+
+func _attach(bone: String, xf: Transform3D) -> Node3D:
+	var ba := BoneAttachment3D.new()
+	skel.add_child(ba)
+	ba.bone_name = bone
+	var n := Node3D.new()
+	ba.add_child(n)
+	n.transform = xf
+	return n
+
+
+func _setup_body(skin_c: Color, tunic: Color, pants: Color, boots: Color) -> void:
+	rig = SCENE.instantiate()
+	add_child(rig)
+	rig.transform = RIG_X
+	skel = rig.find_child("Skeleton3D", true, false)
+	ap = rig.find_child("AnimationPlayer", true, false)
+	ap.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+	body_mi = skel.find_children("*", "MeshInstance3D", true, false)[0]
+	body_mi.material_override = _body_mat(skin_c, tunic, pants, boots)
+	body_mi.set_instance_shader_parameter("flash", 0.0)
+	# 手指不走动捕：从所有动作里去掉手指的轨道（动作资源各实例共用，只需做一次），握拳的姿势定一次就不再变
+	var probe := ap.get_animation("Idle")
+	var has_finger := false
+	for ti in probe.get_track_count():
+		var tp := str(probe.track_get_path(ti))
+		if tp.contains("f_") or tp.contains("thumb"):
+			has_finger = true
+			break
+	if has_finger:
+		for an in ap.get_animation_list():
+			var a := ap.get_animation(an)
+			for ti in range(a.get_track_count() - 1, -1, -1):
+				var tp2 := str(a.track_get_path(ti))
+				if tp2.contains("f_") or tp2.contains("thumb"):
+					a.remove_track(ti)
+	for bi in skel.get_bone_count():
+		var bn := skel.get_bone_name(bi)
+		if bn.contains("f_"):
+			skel.set_bone_pose_rotation(bi, skel.get_bone_rest(bi).basis.get_rotation_quaternion() * Quaternion(Vector3.RIGHT, 1.25 if bn.contains(".01") else 1.4))
+		elif bn.contains("thumb.02") or bn.contains("thumb.03"):
+			skel.set_bone_pose_rotation(bi, skel.get_bone_rest(bi).basis.get_rotation_quaternion() * Quaternion(Vector3.RIGHT, 0.5))
+	b_sp2 = skel.find_bone("DEF-spine.002")
+	b_sp3 = skel.find_bone("DEF-spine.003")
+	b_neck = skel.find_bone("DEF-neck")
+	for i in 2:
+		var sfx := ".R" if i == 0 else ".L"
+		b_ua[i] = skel.find_bone("DEF-upper_arm" + sfx)
+		b_fa[i] = skel.find_bone("DEF-forearm" + sfx)
+		b_hd[i] = skel.find_bone("DEF-hand" + sfx)
+		b_th[i] = skel.find_bone("DEF-thigh" + sfx)
+		b_sh[i] = skel.find_bone("DEF-shin" + sfx)
+		rest_ua[i] = skel.get_bone_global_rest(b_ua[i]).basis.orthonormalized()
+		rest_fa[i] = skel.get_bone_global_rest(b_fa[i]).basis.orthonormalized()
+	len_ua = skel.get_bone_global_rest(b_ua[0]).origin.distance_to(skel.get_bone_global_rest(b_fa[0]).origin)
+	len_fa = skel.get_bone_global_rest(b_fa[0]).origin.distance_to(skel.get_bone_global_rest(b_hd[0]).origin)
+	hips = _frame("DEF-hips", Vector3(0, 0.93, 0), Vector3(0.8, 1.0, 0.82))
+	chest = _frame("DEF-spine.003", Vector3(0, 0.99, 0.01), Vector3(0.84, 0.94, 0.88))
+	head = _frame("DEF-head", Vector3(0, 1.735, -0.025), Vector3(0.8, 0.82, 0.92))
+	back_node = joint(chest, Vector3(0, 0.3, 0.14))
+	var fr := _frame("DEF-head", Vector3(0, 1.734, -0.03))
+	var fh: Node3D = HEAD.instantiate()
+	fr.add_child(fh)
+	fh.rotation.y = PI      # 头的模型朝 +Z，人物朝 -Z
+	face_mi = fh.find_children("*", "MeshInstance3D", true, false)[0]
+	face_mi.set_surface_override_material(0, face_material())
+	face_mi.set_instance_shader_parameter("skin", skin_c)
+	weapon_node = _attach("DEF-hand.R", Transform3D(Basis(Vector3.UP, PI), Vector3(-0.035, 0.085, 0.0)))
+	off_node = _attach("DEF-hand.L", Transform3D(Basis.IDENTITY, Vector3(0.035, 0.085, 0.0)))
+	shield_node = _attach("DEF-forearm.L", Transform3D(Basis(Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, -1, 0)), Vector3(-0.07, 0.14, 0.0)))
+
+
 func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_mounted := false, horse_col := Color("#6b4a2b"), p_look := "") -> void:
 	color = p_color
 	kind = p_kind
@@ -209,7 +418,10 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 	var lk := p_look.split(":")
 	look = look_for(lk[0], lk[1]) if lk.size() >= 2 else look_for("han", "sanguo")
 	var elite := kind == "general" or kind == "player"
-	if elite:      # 将领总是披甲的
+	var plain: bool = not gear.is_empty()
+	if plain:
+		look.merge(gear, true)
+	if elite and not plain:      # 将领总是披甲的
 		if look.chest == "none":
 			look["chest"] = "scale"
 		if look.sh == "none":
@@ -238,40 +450,38 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 	var limb := mat(color.darkened(0.12))
 	var plate := mat(color.lightened(0.25), 0.3) if kind != "bandit" else mat(Color("#6a5a48"))
 	var trim := gold if elite else iron
-	var by := {"iron": iron, "bronze": iron, "leather": leather, "skin": skin, "cloth": cloth}
-	var shin_m: Material = leather if kind == "bandit" else by[str(look.shin)]
-	var arm_m: Material = leather if kind == "bandit" else by[str(look.arm)]
+	if gear.has("tint"):      # 这件甲自己的成色
+		plate = mat(Color(str(gear.tint)), 0.55)
 	var sk := str(look.skirt)
-	var thigh_m: Material = cloth
-	if kind != "bandit":
+	# 身上四块颜色：皮肤、上衣、裤、靴
+	var by_c := {"iron": Color(str(look.metal)), "bronze": Color(str(look.metal)), "leather": Color("#4a3322"), "skin": skin_c, "cloth": color.darkened(0.5)}
+	var tunic_c := color.darkened(0.1)
+	var pants_c := color.darkened(0.55)
+	var boots_c: Color = by_c[str(look.shin)]
+	var civ := kind == "civilian"
+	if civ:      # 百姓：布衣，颜色各异
+		tunic_c = color
+		pants_c = color.darkened(0.45)
+		boots_c = Color("#4a3322")
+	elif kind == "bandit":
+		tunic_c = Color("#6f5a42").lerp(color, 0.25)
+		pants_c = Color("#3a3028")
+		boots_c = Color("#4a3322")
+	else:
 		if sk == "robe" or sk == "dhoti":
-			thigh_m = white
+			pants_c = Color("#ece4d2")
 		elif (sk == "kilt" or sk == "sarong") and look.shin == "skin":
-			thigh_m = skin
-	torso_mat = StandardMaterial3D.new()
-	torso_mat.albedo_color = color
-	torso_mat.roughness = 0.8
-	torso_mat.emission_enabled = true
-	torso_mat.emission = Color.WHITE
-	torso_mat.emission_energy_multiplier = 0.0
+			pants_c = skin_c
+		if look.chest == "none" and look.arm == "skin" and not elite:
+			tunic_c = skin_c      # 赤膊
+	_setup_body(skin_c, tunic_c, pants_c, boots_c)
 
-	hips = joint(self, Vector3(0, 0.95, 0))
-	# 腿：大腿-小腿-靴（靴尖朝前）
-	thigh_l = joint(hips, Vector3(-0.11, 0, 0))
-	thigh_r = joint(hips, Vector3(0.11, 0, 0))
-	for th in [thigh_l, thigh_r]:
-		part(th, capsule(0.085, 0.5), thigh_m, Vector3(0, -0.22, 0))
-		var sh := joint(th, Vector3(0, -0.44, 0))
-		part(sh, capsule(0.068, 0.46), shin_m, Vector3(0, -0.2, 0))
-		part(sh, box(Vector3(0.11, 0.09, 0.27)), leather, Vector3(0, -0.46, -0.06))
-		if th == thigh_l:
-			shin_l = sh
-		else:
-			shin_r = sh
 	# 腰带与下裳：裙甲 / 长袍 / 短裙 / 纱笼
 	part(hips, box(Vector3(0.46, 0.08, 0.29)), leather, Vector3(0, 0.06, 0))
-	if kind == "bandit":
-		part(hips, box(Vector3(0.44, 0.22, 0.27)), cloth, Vector3(0, -0.08, 0))
+	if civ:      # 长衫下摆
+		part(hips, box(Vector3(0.44, 0.42, 0.28)), mat(color.darkened(0.08)), Vector3(0, -0.18, 0))
+	elif kind == "bandit":
+		part(hips, box(Vector3(0.44, 0.2, 0.27)), cloth, Vector3(0, -0.07, 0))
 	else:
 		var ln: float = {"plates": 0.3, "long": 0.44, "robe": 0.56, "kilt": 0.26, "dhoti": 0.3, "sarong": 0.36}[sk]
 		var fm: Material = plate
@@ -287,50 +497,53 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 		elif sk == "long":
 			bm = plate
 			fw = 0.3
-		part(hips, box(Vector3(fw, ln, 0.03)), fm, Vector3(0, 0.02 - ln / 2, -0.14))
-		part(hips, box(Vector3(fw + 0.02, ln - 0.02, 0.03)), bm, Vector3(0, 0.02 - ln / 2, 0.14))
-		part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(-0.23, 0.02 - ln / 2, 0))
-		part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(0.23, 0.02 - ln / 2, 0))
+		part(hips, box(Vector3(fw, ln, 0.03)), fm, Vector3(0, 0.02 - ln / 2, -0.15), Vector3(-0.12, 0, 0))
+		part(hips, box(Vector3(fw + 0.02, ln - 0.02, 0.03)), bm, Vector3(0, 0.02 - ln / 2, 0.15), Vector3(0.12, 0, 0))
+		part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(-0.24, 0.02 - ln / 2, 0), Vector3(0, 0, -0.14))
+		part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(0.24, 0.02 - ln / 2, 0), Vector3(0, 0, 0.14))
 		if sk == "kilt":      # 皮条裙上压一道本色
 			part(hips, box(Vector3(0.44, 0.07, 0.3)), limb, Vector3(0, -0.03, 0))
 
-	chest = joint(hips, Vector3(0, 0.1, 0))
-	part(chest, box(Vector3(0.44, 0.5, 0.26)), torso_mat, Vector3(0, 0.27, 0))
-	if kind == "bandit":
-		part(chest, box(Vector3(0.1, 0.5, 0.02)), skin, Vector3(0, 0.28, -0.135))                 # 敞怀
+	if civ:
+		pass
+	elif kind == "bandit":
+		part(chest, box(Vector3(0.09, 0.6, 0.02)), leather, Vector3(0, 0.28, -0.136), Vector3(0, 0, 0.62))                 # 斜挎皮带
 	else:
 		var scale_m := mat(Color(str(look.metal)).lightened(0.25), 0.6)
+		var shell := Vector3(0.25, 0.28, 0.205)      # 裹住上身的弧形甲壳
 		match str(look.chest):
 			"mirror":
-				part(chest, box(Vector3(0.36, 0.36, 0.03)), plate, Vector3(0, 0.3, -0.135))               # 胸甲
-				part(chest, cyl(0.075, 0.075, 0.025, 12), steel, Vector3(0, 0.33, -0.155), Vector3(PI / 2, 0, 0))   # 护心镜
+				part(chest, ball(1.0), plate, Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
+				for y in [0.16, 0.24]:
+					part(chest, cyl(1.0, 1.0, 0.012, 14), mat(color.lightened(0.05), 0.3), Vector3(0, y, 0), Vector3.ZERO, Vector3(0.232, 1, 0.172))
+				part(chest, cyl(0.075, 0.075, 0.03, 12), steel, Vector3(0, 0.36, -0.165), Vector3(PI / 2, 0, 0))   # 护心镜
 			"mirror2":
-				part(chest, box(Vector3(0.38, 0.38, 0.03)), plate, Vector3(0, 0.3, -0.135))
+				part(chest, ball(1.0), plate, Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
 				for sx in [-1.0, 1.0]:
-					part(chest, cyl(0.065, 0.065, 0.025, 12), steel, Vector3(sx * 0.095, 0.36, -0.155), Vector3(PI / 2, 0, 0))
-				part(chest, box(Vector3(0.46, 0.05, 0.28)), trim, Vector3(0, 0.12, 0))
+					part(chest, cyl(0.065, 0.065, 0.03, 12), steel, Vector3(sx * 0.09, 0.38, -0.155), Vector3(PI / 2, sx * 0.25, 0))
+				part(chest, cyl(1.0, 1.0, 0.05, 14), trim, Vector3(0, 0.12, 0), Vector3.ZERO, Vector3(0.225, 1, 0.165))
 			"leather":
-				part(chest, box(Vector3(0.38, 0.4, 0.03)), mat(color.lerp(Color("#5a3a22"), 0.55)), Vector3(0, 0.29, -0.135))
+				part(chest, ball(1.0), mat(color.lerp(Color("#5a3a22"), 0.55)), Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
 				for y in [0.2, 0.32, 0.44]:
-					part(chest, box(Vector3(0.38, 0.012, 0.035)), leather, Vector3(0, y, -0.136))
+					part(chest, cyl(1.0, 1.0, 0.012, 14), leather, Vector3(0, y, 0), Vector3.ZERO, Vector3(0.235 - absf(y - 0.31) * 0.2, 1, 0.175 - absf(y - 0.31) * 0.15))
 			"scale":
-				part(chest, box(Vector3(0.4, 0.42, 0.03)), scale_m, Vector3(0, 0.29, -0.135))
-				part(chest, box(Vector3(0.4, 0.42, 0.03)), scale_m, Vector3(0, 0.29, 0.135))
-				part(chest, box(Vector3(0.46, 0.05, 0.28)), trim, Vector3(0, 0.1, 0))
+				part(chest, ball(1.0), scale_m, Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
+				for y in [0.18, 0.26, 0.34, 0.42]:
+					part(chest, cyl(1.0, 1.0, 0.01, 14), mat(Color(str(look.metal)), 0.6), Vector3(0, y, 0), Vector3.ZERO, Vector3(0.236 - absf(y - 0.31) * 0.22, 1, 0.176 - absf(y - 0.31) * 0.16))
+				part(chest, cyl(1.0, 1.0, 0.05, 14), trim, Vector3(0, 0.1, 0), Vector3.ZERO, Vector3(0.22, 1, 0.16))
 			"bands":
-				for y in [0.15, 0.26, 0.37]:
-					part(chest, box(Vector3(0.47, 0.095, 0.29)), steel, Vector3(0, y, 0))
+				for y in [0.15, 0.26, 0.37, 0.47]:
+					part(chest, cyl(1.0, 1.0, 0.095, 14), steel, Vector3(0, y, 0), Vector3.ZERO, Vector3(0.24 - absf(y - 0.3) * 0.15, 1, 0.18 - absf(y - 0.3) * 0.12))
 			"cuirass":
-				part(chest, box(Vector3(0.42, 0.46, 0.035)), iron, Vector3(0, 0.28, -0.135))
-				part(chest, box(Vector3(0.42, 0.46, 0.035)), iron, Vector3(0, 0.28, 0.135))
+				part(chest, ball(1.0), iron, Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
 				for sx in [-1.0, 1.0]:
 					part(chest, ball(0.075), iron, Vector3(sx * 0.095, 0.39, -0.15), Vector3.ZERO, Vector3(1, 0.85, 0.4))
 			_:      # 不披甲：斜挎一条布带
-				part(chest, box(Vector3(0.09, 0.6, 0.02)), white, Vector3(0, 0.28, -0.136), Vector3(0, 0, 0.62))
+				part(chest, box(Vector3(0.09, 0.6, 0.02)), white, Vector3(0, 0.28, -0.15), Vector3(0, 0, 0.62))
 		match str(look.sh):
 			"ball":
 				for sx in [-1.0, 1.0]:
-					part(chest, ball(0.115), trim, Vector3(sx * 0.28, 0.5, 0), Vector3.ZERO, Vector3(1, 0.6, 1.1))
+					part(chest, ball(0.1), trim, Vector3(sx * 0.27, 0.49, 0), Vector3.ZERO, Vector3(1, 0.55, 1.25))
 			"big":
 				for sx in [-1.0, 1.0]:
 					part(chest, ball(0.13), trim, Vector3(sx * 0.29, 0.5, 0), Vector3.ZERO, Vector3(1.05, 0.62, 1.15))
@@ -344,25 +557,31 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 				for sx in [-1.0, 1.0]:
 					for k in 2:
 						part(chest, box(Vector3(0.17, 0.035, 0.3)), steel, Vector3(sx * 0.27, 0.53 - k * 0.05, 0), Vector3(0, 0, -sx * 0.25))
-	part(chest, cyl(0.05, 0.055, 0.1), skin, Vector3(0, 0.56, 0))
-	back_node = joint(chest, Vector3(0, 0.3, 0.14))
 	if elite:
 		var cape_c := Color("#b01818") if kind == "player" else color.darkened(0.35)
-		part(back_node, box(Vector3(0.54, 0.95, 0.03)), mat(cape_c), Vector3(0, -0.22, 0.04), Vector3(-0.12, 0, 0))
+		cape_mi = part(back_node, box(Vector3(0.54, 0.95, 0.03)), mat(cape_c), Vector3(0, -0.22, 0.04), Vector3(-0.12, 0, 0))
 
-	# 头：五官朝 -Z
-	head = joint(chest, Vector3(0, 0.71, 0))
-	part(head, ball(0.13), skin, Vector3.ZERO, Vector3.ZERO, Vector3(1, 1.08, 1))
-	part(head, ball(0.021), hair, Vector3(-0.05, 0.025, -0.116))
-	part(head, ball(0.021), hair, Vector3(0.05, 0.025, -0.116))
-	part(head, box(Vector3(0.06, 0.012, 0.02)), hair, Vector3(-0.05, 0.06, -0.118), Vector3(0, 0, -0.2))
-	part(head, box(Vector3(0.06, 0.012, 0.02)), hair, Vector3(0.05, 0.06, -0.118), Vector3(0, 0, 0.2))
-	part(head, box(Vector3(0.028, 0.05, 0.035)), skin, Vector3(0, -0.01, -0.13))
-	part(head, box(Vector3(0.06, 0.012, 0.01)), mat(Color("#7a3a30")), Vector3(0, -0.062, -0.118))
+	# 长相：各人一张脸；胡须浓淡、发色随人
+	var fkey := face_key if face_key != "" else gname
+	var bw := 0.0
+	var fr2 := RandomNumberGenerator.new()
+	fr2.seed = hash(fkey) if fkey != "" else randi()
+	if kind == "general":
+		bw = [0.0, 0.55, 1.0, 0.25][absi(hash(gname)) % 4]
+	elif kind == "bandit":
+		bw = fr2.randf_range(0.3, 1.0)
+	elif kind != "player":
+		bw = maxf(0.0, fr2.randf_range(-0.5, 0.6))
 	if beard > 0.0:
-		part(head, box(Vector3(0.13, beard, 0.05)), hair, Vector3(0, -0.09 - beard / 2, -0.095))
-		part(head, box(Vector3(0.1, 0.02, 0.03)), hair, Vector3(0, -0.045, -0.122))
+		bw = 1.0
+	set_face(face if not face.is_empty() else random_face(fr2.randi()))
+	face_mi.set_instance_shader_parameter("hairc", Color(str(look.get("hair", "#1c1a1a"))))
+	face_mi.set_instance_shader_parameter("beard", bw)
+	if beard > 0.2:      # 长髯
+		part(head, capsule(0.05, beard + 0.1), hair, Vector3(0, -0.2 - beard / 2, -0.1), Vector3(0.15, 0, 0), Vector3(1.3, 1, 0.7))
 	match kind:
+		"civilian":
+			_headgear("none", iron, gold, mat(Color("#c22a2a")), hair)
 		"bandit":
 			part(head, ball(0.132), hair, Vector3(0, 0.03, 0.02), Vector3.ZERO, Vector3(1, 1, 1))
 			part(head, ball(0.05), hair, Vector3(0, 0.17, 0.02))
@@ -370,34 +589,19 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 		"soldier":
 			_headgear(str(look.helm), iron, gold, mat(Color("#c22a2a")), hair)
 		_:
-			_headgear(str(look.helm_g), steel if kind == "player" else iron, gold, mat(Color("#ffd24a") if kind == "player" else Color("#d22a2a")), hair)
-
-	# 手臂：肩-肘-手
-	sh_l = joint(chest, Vector3(-0.3, 0.47, 0))
-	sh_r = joint(chest, Vector3(0.3, 0.47, 0))
-	for s in [sh_l, sh_r]:
-		part(s, capsule(0.062, 0.36), limb, Vector3(0, -0.15, 0))
-		var e := joint(s, Vector3(0, -0.3, 0))
-		part(e, capsule(0.052, 0.32), arm_m, Vector3(0, -0.13, 0))
-		var h := joint(e, Vector3(0, -0.29, 0))
-		part(h, ball(0.055), skin, Vector3.ZERO)
-		if s == sh_l:
-			el_l = e
-			hand_l = h
-		else:
-			el_r = e
-			hand_r = h
+			_headgear(str(look.helm_g), (mat(Color(str(gear.helm_tint)), 0.8) if gear.has("helm_tint") else steel) if kind == "player" else iron, gold, mat(Color("#ffd24a") if kind == "player" else Color("#d22a2a")), hair)
 	# 细小部件不投影，省渲染开销
 	for n in [head, hips]:
 		for c in n.get_children():
 			if c is MeshInstance3D:
 				c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	weapon_node = joint(hand_r, Vector3.ZERO)
-	off_node = joint(hand_l, Vector3.ZERO)
-	shield_node = joint(el_l, Vector3(-0.09, -0.16, 0))
 	set_weapon(p_weapon)
 	if mounted:
 		_build_horse(horse_col)
+		rig.position.y = RIDE_Y
+	ap.play("Sitting_Idle" if mounted else "Idle")
+	cur_clip = "Sitting_Idle" if mounted else "Idle"
+	ap.advance(randf() * 2.0)
 
 
 # 头上戴的：hm 盔的材质，plume 缨的材质
@@ -408,6 +612,9 @@ func _headgear(id: String, hm: Material, gold: Material, plume: Material, hair: 
 	var mail := mat(Color("#2e3036"), 0.5)
 	var wrap: bool = look.get("wrap", false)
 	match id:
+		"none":     # 不戴盔：束发
+			part(head, ball(0.05), hair, Vector3(0, 0.125, 0.05), Vector3.ZERO, Vector3(1, 0.85, 1))
+			part(head, cyl(0.03, 0.035, 0.02, 10), plume, Vector3(0, 0.09, 0.05))
 		"han":
 			part(head, ball(0.143), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.85, 1.05))
 			part(head, cyl(0.175, 0.185, 0.02, 12), hm, Vector3(0, 0.05, -0.01))
@@ -572,6 +779,7 @@ func _headgear(id: String, hm: Material, gold: Material, plume: Material, hair: 
 # 只有马、没有骑手（玩家下马后留在原地的战马）
 func build_horse_only(team_col: Color, col: Color) -> void:
 	color = team_col
+	dead = true      # 没有骑手，不必做人的动作
 	_build_horse(col)
 
 
@@ -598,46 +806,82 @@ func set_rank(lv: int) -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
+# 把一块棱角分明的低模磨圆：位置相同的顶点合用一条法线（各面法线按面积加权平均）
+static func _smooth(src: Mesh) -> ArrayMesh:
+	var acc := {}
+	var surfs: Array = []
+	for si in src.get_surface_count():
+		var arr: Array = src.surface_get_arrays(si)
+		surfs.append(arr)
+		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+		var n_tri := (idx.size() if not idx.is_empty() else vs.size()) / 3
+		for t in n_tri:
+			var a: Vector3 = vs[idx[t * 3] if not idx.is_empty() else t * 3]
+			var b: Vector3 = vs[idx[t * 3 + 1] if not idx.is_empty() else t * 3 + 1]
+			var c: Vector3 = vs[idx[t * 3 + 2] if not idx.is_empty() else t * 3 + 2]
+			var fn := (c - a).cross(b - a)
+			for p in [a, b, c]:
+				var k: Vector3i = Vector3i((p * 500.0).round())
+				acc[k] = acc.get(k, Vector3.ZERO) + fn
+	var out := ArrayMesh.new()
+	for si in surfs.size():
+		var arr2: Array = surfs[si]
+		var vs2: PackedVector3Array = arr2[Mesh.ARRAY_VERTEX]
+		var old: PackedVector3Array = arr2[Mesh.ARRAY_NORMAL]
+		var ns := PackedVector3Array()
+		ns.resize(vs2.size())
+		for i in vs2.size():
+			var n: Vector3 = acc.get(Vector3i((vs2[i] * 500.0).round()), Vector3.ZERO)
+			if n.length() < 0.000001:
+				ns[i] = old[i]
+			else:
+				n = n.normalized()
+				ns[i] = n if n.dot(old[i]) >= 0.0 else -n      # 朝向跟着原法线
+		arr2[Mesh.ARRAY_NORMAL] = ns
+		arr2[Mesh.ARRAY_TANGENT] = null
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr2)
+		out.surface_set_material(si, src.surface_get_material(si))
+	return out
+
+
 # 战马：头朝 -Z，骑手跨坐其上
 func _build_horse(col: Color) -> void:
 	horse = joint(self, Vector3.ZERO)
-	var coat := mat(col)
-	var dark := mat(col.darkened(0.6))
-	var hoof := mat(Color("#1c1a1a"))
+	var h: Node3D = HORSE.instantiate()
+	horse.add_child(h)
+	h.transform = Transform3D(Basis(Vector3.UP, PI).scaled(Vector3.ONE * HS), Vector3(0, 0, 0.12))
+	horse_skel = h.find_children("*", "Skeleton3D", true, false)[0]
+	horse_ap = h.find_children("*", "AnimationPlayer", true, false)[0]
+	horse_ap.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+	for an in ["Armature|Idle", "Armature|Walk", "Armature|Run"]:
+		horse_ap.get_animation(an).loop_mode = Animation.LOOP_LINEAR
+	var hm: MeshInstance3D = h.find_children("*", "MeshInstance3D", true, false)[0]
+	if _horse_mesh == null:
+		_horse_mesh = _smooth(hm.mesh)
+	hm.mesh = _horse_mesh
+	hm.set_surface_override_material(0, mat(col))
+	hm.set_surface_override_material(1, mat(col.darkened(0.65)))
+	horse_body = horse_skel.find_bone("Body")
+	horse_rest_y = horse_skel.get_bone_global_rest(horse_body).origin.y
+	# 鞍与鞍鞯（鞍鞯用本方颜色，便于分辨敌我）
+	saddle = joint(horse, Vector3(0, -0.16, 0))
 	var leather := mat(Color("#4a3322"))
 	var cloth := mat(color.darkened(0.15))
-	part(horse, capsule(0.3, 1.6), coat, Vector3(0, 1.05, 0.05), Vector3(PI / 2, 0, 0))
-	part(horse, ball(0.33), coat, Vector3(0, 1.08, -0.52), Vector3.ZERO, Vector3(0.95, 1.05, 1))
-	part(horse, ball(0.34), coat, Vector3(0, 1.1, 0.6))
-	horse_neck = joint(horse, Vector3(0, 1.22, -0.66))
 	var small: Array = []
-	part(horse_neck, capsule(0.15, 0.8), coat, Vector3(0, 0.28, -0.17), Vector3(-0.55, 0, 0))
-	small.append(part(horse_neck, box(Vector3(0.05, 0.62, 0.1)), dark, Vector3(0, 0.36, -0.03), Vector3(-0.55, 0, 0)))   # 鬃毛
-	part(horse_neck, box(Vector3(0.17, 0.21, 0.5)), coat, Vector3(0, 0.6, -0.52), Vector3(-0.5, 0, 0))                   # 头
-	small.append(part(horse_neck, box(Vector3(0.13, 0.14, 0.14)), dark, Vector3(0, 0.49, -0.74), Vector3(-0.5, 0, 0)))   # 口鼻
+	small.append(part(saddle, box(Vector3(0.36, 0.07, 0.56)), leather, Vector3(0, 1.5, 0.05)))
+	small.append(part(saddle, box(Vector3(0.3, 0.12, 0.06)), leather, Vector3(0, 1.56, -0.22)))
+	small.append(part(saddle, box(Vector3(0.3, 0.14, 0.06)), leather, Vector3(0, 1.57, 0.32)))
+	part(saddle, box(Vector3(0.5, 0.03, 0.7)), cloth, Vector3(0, 1.465, 0.05))
 	for sx in [-1.0, 1.0]:
-		small.append(part(horse_neck, cyl(0.0, 0.035, 0.11, 5), coat, Vector3(sx * 0.06, 0.8, -0.36)))
-		small.append(part(horse_neck, ball(0.022), hoof, Vector3(sx * 0.088, 0.66, -0.47)))
-	small.append(part(horse, capsule(0.05, 0.72), dark, Vector3(0, 0.9, 0.97), Vector3(-0.3, 0, 0)))                     # 尾
-	# 鞍与鞍鞯（鞍鞯用本方颜色，便于分辨敌我）
-	small.append(part(horse, box(Vector3(0.5, 0.07, 0.6)), leather, Vector3(0, 1.38, 0.02)))
-	part(horse, box(Vector3(0.64, 0.03, 0.72)), cloth, Vector3(0, 1.345, 0.02))
-	for sx in [-1.0, 1.0]:
-		part(horse, box(Vector3(0.03, 0.38, 0.72)), cloth, Vector3(sx * 0.315, 1.16, 0.02))
-	for z in [-0.5, 0.6]:
-		for sx in [-1.0, 1.0]:
-			var leg := joint(horse, Vector3(sx * 0.17, 0.86, z))
-			part(leg, capsule(0.078, 0.5), coat, Vector3(0, -0.22, 0))
-			var knee := joint(leg, Vector3(0, -0.44, 0))
-			part(knee, capsule(0.055, 0.44), coat, Vector3(0, -0.2, 0))
-			small.append(part(knee, box(Vector3(0.1, 0.08, 0.12)), hoof, Vector3(0, -0.39, 0)))
-			horse_legs.append(leg)
-			horse_knees.append(knee)
+		part(saddle, box(Vector3(0.03, 0.42, 0.7)), cloth, Vector3(sx * 0.3, 1.27, 0.05), Vector3(0, 0, sx * 0.22))
+		small.append(part(saddle, box(Vector3(0.02, 0.5, 0.03)), leather, Vector3(sx * 0.33, 1.05, -0.02)))      # 镫带
+		small.append(part(saddle, box(Vector3(0.08, 0.03, 0.12)), mat(Color("#3a3c44"), 0.7), Vector3(sx * 0.34, 0.8, -0.02)))      # 马镫
 	for mi in small:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	if thigh_l != null:
-		thigh_l.rotation.z = -0.5
-		thigh_r.rotation.z = 0.5
+	horse_ap.play("Armature|Idle")
+	horse_clip = "Armature|Idle"
+	horse_ap.advance(randf() * 3.0)
 
 
 func set_weapon(w: String) -> void:
@@ -653,7 +897,7 @@ func set_weapon(w: String) -> void:
 	var dark := mat(Color("#2b2b30"), 0.6)
 	var red := mat(Color("#c22a2a"))
 	var gold := mat(Color("#d9b04a"), 0.85)
-	has_shield = w == "dao" and shield_kind != "none"
+	has_shield = w == "dao" and shield_kind != "none" and shield_ok
 	two_handed = w == "spear" or w == "glaive" or w == "ji"
 	var wn := weapon_node
 	match w:
@@ -714,141 +958,216 @@ func set_weapon(w: String) -> void:
 				part(shield_node, cyl(0.33, 0.33, 0.04, 14), face, Vector3.ZERO, Vector3(0, 0, PI / 2))
 				part(shield_node, cyl(0.34, 0.34, 0.02, 14), dark, Vector3(0.01, 0, 0), Vector3(0, 0, PI / 2))
 				part(shield_node, ball(0.07), steel, Vector3(-0.03, 0, 0), Vector3.ZERO, Vector3(0.6, 1, 1))
-	cur = GUARD[w].duplicate()
+	wclass = "bow" if w == "bow" else ("2h" if two_handed else "1h")
+	unarmed = w == "none"
+	cur = GUARD[wclass].duplicate()
 
 
 # ───────────── 动作 ─────────────
 
-func _mix(a: Array, b: Array, t: float) -> Array:
-	var out: Array = []
-	for i in a.size():
-		out.append(lerpf(a[i], b[i], t))
-	return out
+func _key_mix(a: Array, b: Array, t: float) -> Array:
+	return [a[0].lerp(b[0], t), a[1].lerp(b[1], t).normalized(), lerpf(a[2], b[2], t), lerpf(a[3], b[3], t)]
+
+
+func die() -> void:
+	if dead:
+		return
+	dead = true
+	rig.rotation.y = PI
+	if not mounted:
+		ap.speed_scale = 1.25
+		ap.play("Death01", 0.12)
+
+
+func roll() -> void:
+	if dead or mounted:
+		return
+	roll_t = 0.55
+	cur_clip = "Roll"
+	ap.speed_scale = 2.4
+	ap.play("Roll", 0.06)
+	ap.seek(0.15)
 
 
 # anim: 招式名（"" 表示未出招）；frac: 出招进度 0..1；hit_frac: 命中时刻
 func animate(delta: float, speed: float, anim: String, frac: float, hit_frac: float, blocking: bool) -> void:
+	if ap == null:      # 只有马、没有骑手
+		if horse_ap != null:
+			horse_ap.advance(delta)
+		return
+	if flash_v > 0.0:
+		flash_v = maxf(0.0, flash_v - delta * 5.0)
+		body_mi.set_instance_shader_parameter("flash", flash_v)
+		face_mi.set_instance_shader_parameter("fflash", flash_v)
+	if dead:
+		if not mounted:
+			ap.advance(delta)
+		return
+	flinch = maxf(0.0, flinch - delta * 4.0)
+	roll_t -= delta
 	var moving := speed > 0.3
-	if moving:
-		phase += delta * speed * (1.25 if mounted else 2.1)
-	else:
-		phase = lerpf(phase, 0.0, 0.2)
-	var s := sin(phase)
-	var c := cos(phase)
-	var stride := clampf(speed / 5.0, 0.0, 1.2) * 0.7
-	var tl := s * stride
-	var tr := -s * stride
-	var kl := -0.15 - maxf(0.0, c) * stride * 1.3
-	var kr := -0.15 - maxf(0.0, -c) * stride * 1.3
-	var hip_y := 0.95 + absf(s) * 0.04 * stride
-	if not moving:
-		tl = 0.12
-		tr = -0.12
+	if roll_t <= 0.0:
+		var clip := "Idle"
+		var rate := 1.0
+		if mounted:
+			clip = "Sitting_Idle"
+		elif speed > 5.3:
+			clip = "Sprint"
+			rate = speed / 6.6
+		elif speed > 2.4:
+			clip = "Jog_Fwd"
+			rate = speed / 3.7
+		elif moving:
+			clip = "Walk"
+			rate = speed / 1.5
+		if clip != cur_clip:
+			cur_clip = clip
+			ap.play(clip, 0.2)
+		ap.speed_scale = clampf(rate, 0.75, 1.5)
+	ap.advance(delta)
 
-	var guard: Array = GUARD[weapon]
-	var pose: Array = guard
-	var attacking := anim != "" and ANIMS.has(anim)
+	if mounted:
+		var hclip := "Armature|Idle"
+		var hrate := 1.0
+		if speed > 3.6:
+			hclip = "Armature|Run"
+			hrate = clampf(speed / 7.5, 0.7, 1.5)
+		elif moving:
+			hclip = "Armature|Walk"
+			hrate = clampf(speed / 1.6, 0.8, 2.2)
+		if hclip != horse_clip:
+			horse_clip = hclip
+			horse_ap.play(hclip, 0.25)
+		horse_ap.speed_scale = hrate
+		horse_ap.advance(delta)
+		var bob := (horse_skel.get_bone_global_pose(horse_body).origin.y - horse_rest_y) * HS
+		saddle.position.y = bob - 0.16
+		rig.position.y = RIDE_Y + bob
+		# 两腿分开跨坐马背，小腿垂下踩镫
+		for i in 2:
+			var sgn := 1.0 if i == 0 else -1.0
+			skel.set_bone_pose_rotation(b_th[i], skel.get_bone_pose_rotation(b_th[i]) * Quaternion(Vector3(0, 0, 1), sgn * 0.45) * Quaternion(Vector3(1, 0, 0), 0.6))
+			skel.set_bone_pose_rotation(b_sh[i], skel.get_bone_pose_rotation(b_sh[i]) * Quaternion(Vector3(1, 0, 0), -0.3))
+	if roll_t > 0.0 or unarmed:
+		return      # 翻滚时、空手时全身交给动捕
+
+	var guard: Array = GUARD[wclass]
+	var table: Dictionary = ANIMS[wclass]
+	var attacking := anim != "" and table.has(anim)
 	var spin_k := 0.0
-	var strike := 0.0
+	var draw := 0.0
 	if attacking:
-		var a: Array = ANIMS[anim][0]
-		var b: Array = ANIMS[anim][1]
+		var ks: Array = table[anim]
 		var t1 := hit_frac * 0.75
 		var t2 := hit_frac + (1.0 - hit_frac) * 0.22
-		if anim == "shoot" or anim == "power_shot":
+		if wclass == "bow":
+			draw = 1.0
 			if frac < hit_frac * 0.3:
-				pose = _mix(guard, a, frac / (hit_frac * 0.3))
+				cur = _key_mix(guard, ks[0], frac / (hit_frac * 0.3))
 			elif frac < hit_frac:
-				pose = _mix(a, b, (frac - hit_frac * 0.3) / (hit_frac * 0.7))
+				var u := (frac - hit_frac * 0.3) / (hit_frac * 0.7)
+				cur = _key_mix(ks[0], ks[1], u * 2.0) if u < 0.5 else _key_mix(ks[1], ks[2], u * 2.0 - 1.0)
 			else:
-				pose = _mix(a, guard, smoothstep(hit_frac + 0.05, 1.0, frac))
+				cur = _key_mix(ks[1], guard, smoothstep(hit_frac + 0.1, 1.0, frac))
+				draw = 1.0 - smoothstep(hit_frac + 0.1, 1.0, frac)
 		elif frac < t1:
-			pose = _mix(guard, a, ease(frac / t1, 0.5))
+			cur = _key_mix(guard, ks[0], ease(frac / t1, 0.5))
 		elif frac < t2:
-			strike = (frac - t1) / (t2 - t1)
-			pose = _mix(a, b, strike)
+			var u2 := (frac - t1) / (t2 - t1)
+			cur = _key_mix(ks[0], ks[1], u2 * 2.0) if u2 < 0.5 else _key_mix(ks[1], ks[2], u2 * 2.0 - 1.0)
 		else:
-			strike = 1.0
-			pose = _mix(b, guard, smoothstep(t2, 1.0, frac))
+			cur = _key_mix(ks[2], guard, smoothstep(t2, 1.0, frac))
 		if anim == "spin":
 			spin_k = smoothstep(t1, minf(1.0, t2 + 0.25), frac)
-		if not mounted and (anim == "thrust" or anim == "dash" or anim == "chop") and frac > t1 * 0.5:
-			var lunge := sin(clampf((frac - t1 * 0.5) / (1.0 - t1 * 0.5), 0.0, 1.0) * PI)
-			tl = lerpf(tl, 0.75, lunge)
-			tr = lerpf(tr, -0.55, lunge)
-			kl = lerpf(kl, -0.5, lunge)
-			hip_y -= 0.09 * lunge
-		cur = pose
 	else:
-		var tgt: Array = guard.duplicate()
-		if moving and not two_handed:
-			tgt[0] += -s * 0.15
+		var tgt: Array = guard
 		if blocking and not has_shield:
-			tgt = [1.25, 0.75, 0.0, 0.9, -0.2, 0.0, 0.2]     # 横兵器架挡
-		cur = _mix(cur, tgt, minf(1.0, delta * 14.0))
+			tgt = BLOCK[wclass]
+		cur = _key_mix(cur, tgt, minf(1.0, delta * 14.0))
+	rig.rotation.y = PI + (TAU * spin_k if spin_k < 1.0 else 0.0)
+	sh_block = lerpf(sh_block, 1.0 if blocking else 0.0, minf(1.0, delta * 14.0))
+	_apply_upper(cur, draw)
 
-	flinch = maxf(0.0, flinch - delta * 4.0)
-	var spin_a := TAU * spin_k if spin_k < 1.0 else 0.0
-	if mounted:
-		# 骑手跨坐，马腿交替奔跑；回旋斩只转上身
-		var g := clampf(speed / 7.0, 0.0, 1.2) if moving else 0.0
-		var bob := absf(s) * 0.06 * g
-		horse.position.y = bob
-		horse_neck.rotation.x = sin(phase * 2.0) * 0.06 * g
-		for i in 4:
-			var ph: float = phase + [0.0, PI, PI * 0.55, PI * 1.55][i]
-			horse_legs[i].rotation.x = lerpf(horse_legs[i].rotation.x, sin(ph) * 0.75 * g, 0.5)
-			horse_knees[i].rotation.x = lerpf(horse_knees[i].rotation.x, -maxf(0.0, cos(ph)) * 1.0 * g, 0.5)
-		hip_y = 1.5 + bob
-		tl = 0.95
-		tr = 0.95
-		kl = -1.15
-		kr = -1.15
-	else:
-		rotation.y = spin_a
-	hips.position.y = hip_y
-	thigh_l.rotation.x = lerpf(thigh_l.rotation.x, tl, 0.45)
-	thigh_r.rotation.x = lerpf(thigh_r.rotation.x, tr, 0.45)
-	shin_l.rotation.x = lerpf(shin_l.rotation.x, kl, 0.45)
-	shin_r.rotation.x = lerpf(shin_r.rotation.x, kr, 0.45)
-	var lean := 0.12 * clampf(speed / 5.0, 0.0, 1.3) if moving else 0.0
-	chest.rotation = Vector3(-(cur[5] + lean) + flinch * 0.35, cur[6] + (spin_a if mounted else 0.0), 0)
-	head.rotation = Vector3((cur[5] + lean) * 0.6, -cur[6] * 0.85, 0)
-	sh_r.rotation = Vector3(cur[0], cur[1], cur[2])
-	el_r.rotation.x = cur[3]
-	hand_r.rotation.x = cur[4]
 
-	# 左臂：盾 / 双手握持 / 持弓 / 自然摆动
-	var sl := Vector3(s * 0.3 * stride, 0, -0.1)
-	var el := 0.25
-	var hl := 0.0
-	if weapon == "bow":
-		if attacking:
-			sl = Vector3(1.52, 1.0, 0)
-			el = 0.05
-		else:
-			sl = Vector3(0.7, 0.2, -0.1)
-			el = 0.7
+# 把关键姿势落到骨头上：腰扭转与前倾叠加在动捕之上，双臂做两节反向运动学
+func _apply_upper(k: Array, draw: float) -> void:
+	var tw: float = k[2]
+	var ln: float = float(k[3]) - flinch * 0.3
+	for b in [b_sp2, b_sp3]:
+		skel.set_bone_pose_rotation(b, skel.get_bone_pose_rotation(b) * Quaternion(Vector3.UP, tw * 0.5) * Quaternion(Vector3.RIGHT, ln * 0.5))
+	skel.set_bone_pose_rotation(b_neck, skel.get_bone_pose_rotation(b_neck) * Quaternion(Vector3.UP, -tw * 0.75) * Quaternion(Vector3.RIGHT, -ln * 0.5))
+	var cg := skel.get_bone_global_pose(b_sp3)
+	# 姿势只跟着胸口的位置走，朝向按“身体正前方 + 这一招的腰扭转与前倾”算：不受动捕里躯干晃动的影响
+	var cb := Basis(Vector3.UP, tw) * Basis(Vector3.RIGHT, ln)
+	var bow := wclass == "bow"
+	var pb := Basis.IDENTITY if bow else cb      # 弓的姿势按身体正前方算，不跟着腰转
+	var h: Vector3 = k[0]
+	var dd: Vector3 = k[1]
+	var t_r := cg.origin + pb * Vector3(-h.x, h.y, h.z)
+	var d := (pb * Vector3(-dd.x, dd.y, dd.z)).normalized()
+	if bow and draw <= 0.0:
+		t_r = cg.origin + cb * Vector3(-h.x, h.y, h.z)
+	_arm_ik(0, t_r, cb * Vector3(-0.7, -0.6, -0.35))
+	_hand(0, d)
+	if bow:
+		var lt := Vector3(0.06, 0.1, 0.56).lerp(Vector3(0.2, -0.28, 0.2), 1.0 - draw)
+		_arm_ik(1, cg.origin + lt, Vector3(0.6, -0.7, -0.2))
+		_hand(1, Vector3(0, 1, 0).lerp(Vector3(0.3, 0.5, 0.8), 1.0 - draw).normalized())
 	elif has_shield:
-		if blocking:
-			sl = Vector3(1.25, -0.55, 0)
-			el = 1.25
-		else:
-			sl = Vector3(0.45, -0.2, -0.15)
-			el = 1.15
+		var st := Vector3(0.14, -0.14, 0.3).lerp(Vector3(0.04, 0.1, 0.42), sh_block)
+		_arm_ik(1, cg.origin + cb * st, cb * Vector3(0.75, -0.65, -0.1), cb * Vector3(0.35, 0.0, 1.0).lerp(Vector3(0.1, 0.0, 1.0), sh_block))
 	elif two_handed:
-		sl = Vector3(cur[0] * 0.8 + 0.2, cur[1] - 0.6, 0)
-		el = clampf(cur[3] + 0.5, 0.6, 1.6)
-	var k := minf(1.0, delta * 16.0)
-	sh_l.rotation = sh_l.rotation.lerp(sl, k)
-	el_l.rotation.x = lerpf(el_l.rotation.x, el, k)
-	hand_l.rotation.x = lerpf(hand_l.rotation.x, hl, k)
+		_arm_ik(1, t_r + d * 0.46, cb * Vector3(0.7, -0.7, -0.1))
+		_hand(1, d)
+
+
+func _arm_ik(i: int, target: Vector3, pole: Vector3, face := Vector3.ZERO) -> void:
+	var ua: int = b_ua[i]
+	var fa: int = b_fa[i]
+	var pg := skel.get_bone_global_pose(skel.get_bone_parent(ua))
+	var s: Vector3 = pg * skel.get_bone_pose_position(ua)
+	var to := target - s
+	var dist := clampf(to.length(), 0.1, len_ua + len_fa - 0.004)
+	var dir := to.normalized()
+	var ca := clampf((len_ua * len_ua + dist * dist - len_fa * len_fa) / (2.0 * len_ua * dist), -1.0, 1.0)
+	var pp := pole - dir * pole.dot(dir)
+	pp = pp.normalized() if pp.length() > 0.01 else Vector3.DOWN
+	var e := s + dir * (len_ua * ca) + pp * (len_ua * sqrt(1.0 - ca * ca))
+	var t := s + dir * dist
+	var r1: Basis = rest_ua[i]
+	var b1 := Basis(Quaternion(r1.y, (e - s).normalized())) * r1
+	skel.set_bone_pose_rotation(ua, (pg.basis.orthonormalized().inverse() * b1).get_rotation_quaternion())
+	var y2 := (t - e).normalized()
+	var b2: Basis
+	if face != Vector3.ZERO:      # 持盾的前臂：外侧朝向 face
+		var x := face - y2 * face.dot(y2)
+		x = -x.normalized()
+		b2 = Basis(x, y2, x.cross(y2))
+	else:
+		var r2: Basis = rest_fa[i]
+		b2 = Basis(Quaternion(r2.y, y2)) * r2
+	skel.set_bone_pose_rotation(fa, (b1.inverse() * b2).get_rotation_quaternion())
+
+
+# 握拳的手：兵器沿手的局部 Z（虎口方向）伸出，指节朝前臂延伸的方向
+func _hand(i: int, d: Vector3) -> void:
+	var fg := skel.get_bone_global_pose(b_fa[i]).basis.orthonormalized()
+	var f := fg.y - d * fg.y.dot(d)
+	if f.length() < 0.25:
+		f = fg.x - d * fg.x.dot(d)
+	f = f.normalized()
+	var hb := Basis(f.cross(d), f, d)
+	skel.set_bone_pose_rotation(b_hd[i], (fg.inverse() * hb).get_rotation_quaternion())
+
+
+func cape_off() -> void:
+	if cape_mi != null:
+		cape_mi.queue_free()
+		cape_mi = null
 
 
 func flash() -> void:
 	flinch = 1.0
-	if _flash != null:
-		_flash.kill()
-	torso_mat.emission_energy_multiplier = 2.5
-	_flash = create_tween()
-	_flash.tween_property(torso_mat, "emission_energy_multiplier", 0.0, 0.25)
+	flash_v = 1.0
+	if body_mi != null:
+		body_mi.set_instance_shader_parameter("flash", 1.0)

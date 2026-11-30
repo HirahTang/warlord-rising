@@ -11,8 +11,10 @@ config/features=PackedStringArray("4.7", "Forward Plus")
 
 Lang="*res://scripts/Lang.gd"
 DB="*res://scripts/Data.gd"
+World="*res://scripts/World.gd"
 Game="*res://scripts/Game.gd"
 Sfx="*res://scripts/Audio.gd"
+Icons="*res://scripts/ItemIcons.gd"
 
 [display]
 

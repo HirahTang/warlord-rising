@@ -13,11 +13,14 @@ func _process(d: float) -> bool:
 	t += d
 	if stage == 0:
 		G = root.get_node("Game")
+		root.get_node("Lang").lang = "zh"
+		G.save_prefix = "user://selftest_"
 		G.autopilot = true
 		G.new_game()
 		G.player.name = "韩当归"
 		G.enlist("陈留")
 		G.player.rank = 3
+		G.grant_squad()
 		G.player.merit = 300
 		for id in ["qinglong", "liangyin", "diao_bow", "mingguang", "chitu", "xiliang"]:
 			G.add_item(id)
@@ -64,7 +67,7 @@ func _process(d: float) -> bool:
 		node.pitch = 0.32
 		node.cam_dist = 7.0
 		stage = 4
-	elif stage == 4 and t > 9.0:
+	elif stage == 4 and t > 14.0:
 		shot("battle_mid.png")
 		print("fps ", Engine.get_frames_per_second())
 		quit()

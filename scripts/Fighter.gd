@@ -83,6 +83,13 @@ var war := 50
 var atk_mult := 1.0      # 手中兵器的品质加成
 var armor_def := 0.0     # 铠甲减伤
 var item_id := ""
+var w_cut := 30.0         # 手中兵器的斩、刺伤害与速度（玩家用）
+var w_prc := 30.0
+var w_spd := 100.0
+var arm := {}             # 玩家身上三处的护甲值
+var shield_blk := 0.1
+var ammo := 0             # 玩家带上阵的箭
+var face_key := ""        # 长相的种子（亲兵用姓名）
 var charge := false      # 骑兵带着速度出手：冲锋加成
 var team_color := Color.WHITE
 var horse_col := Color("#6b4a2b")
@@ -118,6 +125,14 @@ var charge_mult := 1.3
 var stuck_t := 0.0
 var side_t := 0.0
 var side_dir := Vector3.ZERO
+var holding := false      # 玩家按住攻击键：兵器举在蓄势的位置，松开才劈下去
+var hold_t := 0.0
+var atk_prev := false
+var block_age := 0.0      # 已经连续举挡了多久：刚举起的一瞬挡住 = 完美招架
+var stagger_t := 0.0
+var horse_hp := 0.0        # 胯下战马的生命：马倒了，人就落地步战
+var bump_t := 0.0
+var last_pick := ""
 
 
 func setup(p_battle, p_team: int, color: Color, p_kind: String, p_name := "", p_war := 50, p_weapon := "dao", p_mounted := false, p_horse_col := Color("#6b4a2b")) -> void:
@@ -140,6 +155,13 @@ func setup(p_battle, p_team: int, color: Color, p_kind: String, p_name := "", p_
 	add_child(cs)
 	model = HumanoidScript.new()
 	add_child(model)
+	if kind == "player":      # 你穿什么，战场上就是什么样子
+		var sid: String = Game.shield_id()
+		model.shield_ok = sid != ""
+		shield_blk = float(Game.item(sid).get("blk", 0.4))
+		model.gear = Game.player_gear()
+		model.face = Game.player.get("face", [])
+	model.face_key = face_key
 	model.build(color, kind, p_weapon, gname, mounted, horse_col, str(battle.looks[team]) if battle != null else "")
 	match kind:
 		"soldier":
@@ -159,26 +181,31 @@ func setup(p_battle, p_team: int, color: Color, p_kind: String, p_name := "", p_
 		"player":
 			is_player = true
 			var w := int(Game.player.war)
-			max_hp = 80.0 + w * 2.0
-			dmg = 10.0 + w * 0.3
+			max_hp = 80.0 + w * 2.0 + Game.sk("iron") * 8.0
+			dmg = (10.0 + w * 0.3) * (1.0 + Game.sk("strike") * 0.06)
 			move_speed = 5.6
-			var arm: Dictionary = Game.item(str(Game.player.eq.armor))
-			if not arm.is_empty():
-				max_hp += float(arm.hp)
-				armor_def = float(arm.def)
+			var body: Dictionary = Game.item(str(Game.player.eq.armor))
+			if not body.is_empty():
+				max_hp += float(body.hp)
+			arm = Game.armor_total()
+			ammo = Game.arrows_total()
+			armor_def = float(arm.body) / (float(arm.body) + 60.0)
+			move_speed *= Game.enc_mult()
 	foot_speed = move_speed
 	if mounted:
 		if is_player:
-			horse_mult = float(Game.item(str(Game.player.eq.horse)).get("spd", 1.25))
+			horse_mult = float(Game.item(str(Game.player.eq.horse)).get("spd", 1.25)) * (1.0 + Game.sk("ride") * 0.03)
 			move_speed *= horse_mult
 		else:
 			max_hp *= 1.35
 			move_speed *= 1.3 if is_general else 1.5
 	set_weapon(p_weapon, false)
 	hp = max_hp
+	if mounted:
+		horse_hp = 150.0 if (is_player or is_general) else 100.0
 	if is_player:
 		hp = max_hp * clampf(int(Game.player.hp) / 100.0, 0.1, 1.0)
-	if is_general or is_player:
+	if is_general:      # 自己头上不挂名字，免得挡视线
 		label = Label3D.new()
 		label.text = Lang.fix(gname)
 		label.font = Game.font
@@ -189,7 +216,7 @@ func setup(p_battle, p_team: int, color: Color, p_kind: String, p_name := "", p_
 		label.modulate = Color("#ffe08a") if is_player else Color.WHITE
 		label.position.y = 3.3 if mounted else 2.75
 		add_child(label)
-	if is_general:
+	if false:      # 头顶不再挂血条：谁伤得重，看他挨了几下
 		hp_quad = MeshInstance3D.new()
 		var q := QuadMesh.new()
 		q.size = Vector2(1.3, 0.1)
@@ -221,8 +248,15 @@ func set_mounted(on: bool) -> bool:
 		return false
 	mounted = on
 	model.queue_free()
+	var old_gear: Dictionary = model.gear
+	var old_ok: bool = model.shield_ok
+	var old_face: Array = model.face
 	model = HumanoidScript.new()
 	add_child(model)
+	model.gear = old_gear
+	model.shield_ok = old_ok
+	model.face = old_face
+	model.face_key = face_key
 	model.build(team_color, kind, weapon, gname, mounted, horse_col, str(battle.looks[team]) if battle != null else "")
 	move_speed = foot_speed * (horse_mult if on else 1.0)
 	body_shape.radius = 0.5 if on else 0.36
@@ -292,6 +326,12 @@ func set_item(id: String, rebuild := true) -> void:
 	var it: Dictionary = Game.item(id)
 	item_id = id
 	atk_mult = 1.0 + float(it.get("atk", 0.0))
+	var ws: Dictionary = Game.wstats(id)
+	w_cut = float(ws.cut)
+	w_prc = float(ws.prc)
+	w_spd = float(ws.spd)
+	if str(it.get("w", "")) == "bow":
+		w_prc *= 1.0 + Game.arrow_atk()
 	set_weapon(str(it.get("w", "dao")), rebuild)
 
 
@@ -315,9 +355,8 @@ func _physics_process(delta: float) -> void:
 		if mounted:
 			model.rotation.z = PI / 2 * k      # 连人带马侧翻
 			model.position.y = 0.3 * k
-		else:
-			model.rotation.x = -PI / 2 * k
-			model.position.y = 0.22 * k
+		elif death_t < 3.0:
+			model.animate(delta, 0.0, "", 0.0, 0.0, false)      # 倒地的动作放完就不再算
 		if death_t > 14.0:
 			queue_free()
 		return
@@ -344,8 +383,16 @@ func _physics_process(delta: float) -> void:
 		desired = _player_input()
 	else:
 		desired = _ai(delta)
+	stagger_t -= delta
+	block_age = block_age + delta if blocking else 0.0
 	if attack_t >= 0.0:
-		attack_t += delta
+		if is_player and holding and not hit_done and attack_t + delta >= windup * 0.94:
+			attack_t = windup * 0.94      # 蓄势不发
+			hold_t += delta
+			if hold_t > 1.8:
+				holding = false
+		else:
+			attack_t += delta
 		if not hit_done and attack_t >= windup:
 			hit_done = true
 			_do_hit()
@@ -386,6 +433,11 @@ func _physics_process(delta: float) -> void:
 		position.x = clampf(position.x, -battle.x_lim, battle.x_lim)
 		position.z = clampf(position.z, battle.z_min, battle.z_max)
 	rotation.y = lerp_angle(rotation.y, face_yaw, minf(1.0, delta * 12.0))
+	if mounted:
+		bump_t -= delta
+		if bump_t <= 0.0 and desired.length() > move_speed * 0.6 and not fleeing:
+			bump_t = 0.15
+			_trample(desired)
 	if is_player and mounted and desired.length() > 2.0:
 		hoof_t -= delta
 		if hoof_t <= 0.0:
@@ -393,9 +445,58 @@ func _physics_process(delta: float) -> void:
 			Sfx.play("gallop", -8.0, 0.15)
 	var anim := cur_move if attack_t >= 0.0 else ""
 	# 离玩家远的人每三帧才摆一次姿势，人多时省不少开销
-	var lod := 1 if (is_player or position.distance_squared_to(Sfx.listener) < 1600.0) else 3
-	if lod == 1 or (Engine.get_physics_frames() + lod_id) % 3 == 0:
+	var d2 := position.distance_squared_to(Sfx.listener)
+	var lod := 1 if (is_player or d2 < 400.0) else (2 if d2 < 1600.0 else (3 if not battle.crowded else 5))
+	if lod == 1 or (Engine.get_physics_frames() + lod_id) % lod == 0:
 		model.animate(delta * lod, desired.length(), anim, attack_t / swing if attack_t >= 0.0 else 0.0, windup / swing, blocking)
+
+
+# 战马带着速度撞进人堆：撞得人踉跄后退；撞上端平的长枪，吃亏的是马
+func _trample(mv: Vector3) -> void:
+	var f := mv.normalized()
+	var sp := mv.length()
+	for e in battle.units[1 - team]:
+		if e.dead or e.mounted or e.zone != zone:
+			continue
+		var to: Vector3 = e.position - position
+		to.y = 0
+		var d := to.length()
+		if d > 1.7 or d < 0.01 or f.dot(to / d) < 0.35:
+			continue
+		var braced: bool = (e.weapon == "spear" or e.weapon == "ji") and e.stagger_t <= 0.0 and e.forward().dot(-f) > 0.4
+		if braced:
+			horse_hp -= 18.0 + sp * 3.0 * e.anti_cav
+			Sfx.play_at("hit", position, -2.0)
+			if horse_hp <= 0.0:
+				_unhorse(e)
+				return
+		e.take_damage(4.0 + sp * 1.3, self, position, false, 10.0)
+		if not e.dead:
+			e.stagger(0.7)
+		kb = -f * 4.0      # 撞上人，马也顿一下
+		bump_t = 0.6
+		return
+
+
+# 马倒了：人摔下来，步战
+func _unhorse(from) -> void:
+	if not mounted or dead:
+		return
+	attack_t = -1.0
+	holding = false
+	horse_hp = 0.0
+	var at := position
+	var ry := rotation.y
+	if not set_mounted(false):
+		return
+	battle.drop_horse(at, ry, horse_col, team)
+	stagger(1.1)
+	invuln = 0.5
+	if is_player:
+		battle.horse_prop = null
+		battle._msg(Lang.t("你的战马倒下了！"))
+	elif from == battle.player:
+		battle._feed(Lang.t("战马被你击倒，骑手落地"), Color("#b8e6a0"))
 
 
 # ───────────── AI ─────────────
@@ -418,15 +519,18 @@ func _ai(delta: float) -> Vector3:
 	var td := INF
 	if has_t:
 		td = position.distance_to(target.position)
-	blocking = block_t > 0.0 and attack_t < 0.0
+	blocking = block_t > 0.0 and attack_t < 0.0 and stagger_t <= 0.0
+	if stagger_t > 0.0:
+		return Vector3.ZERO
 	if in_squad and is_instance_valid(battle.player) and not battle.player.dead and battle.player.zone == zone:
-		if battle.squad_order == 1:
+		var ord: int = battle.order_for(self)
+		if ord == 1:
 			var dp: Vector3 = battle.moat_route(position, battle.player.position) - position
 			dp.y = 0
 			if (battle.player.position - position).length() > 5.0 and td > (26.0 if is_ranged() else 5.0):
 				face(dp)
 				return dp.normalized() * move_speed * 1.2
-		elif battle.squad_order == 2:
+		elif ord == 2:
 			if not has_t or (not is_ranged() and target.position.distance_to(hold_pos) > 7.0):
 				var dh := hold_pos - position
 				if dh.length() > 1.0:
@@ -451,17 +555,18 @@ func _ai(delta: float) -> Vector3:
 			return Vector3.ZERO
 		return to.normalized() * move_speed
 	# 刀盾兵见对手起手，有几分机会举盾
-	if weapon == "dao" and not is_general and td < 4.5 and block_cd <= 0.0 and attack_t < 0.0 \
+	if td < 4.5 and block_cd <= 0.0 and attack_t < 0.0 and stagger_t <= 0.0 \
 			and target.attack_t >= 0.0 and not target.hit_done:
 		block_cd = 1.6
-		if randf() < block_p:
+		var bp := block_p if weapon == "dao" else block_p * 0.45      # 有盾的挡得勤，拿兵器招架的少些
+		if is_general:
+			bp = 0.3 + war * 0.004
+		if randf() < bp:
 			block_t = 0.8
+			block_age = 0.5
 	if td <= reach:
 		if cd <= 0.0 and attack_t < 0.0 and not blocking:
-			if is_general and randf() < 0.25:
-				start_attack(wp.heavy)
-			else:
-				start_attack("")
+			start_attack(["slash_r", "slash_l", "chop", "thrust"][randi() % 4] if weapon != "spear" else ("thrust" if randf() < 0.75 else "chop"))
 		return Vector3.ZERO
 	return mv_to.normalized() * move_speed * (0.5 if blocking else 1.0)
 
@@ -565,9 +670,13 @@ func _player_input() -> Vector3:
 		or Game.joy_trigger(JOY_AXIS_TRIGGER_LEFT) or Game.joy_btn([JOY_BUTTON_LEFT_SHOULDER])
 	var want_attack := (captured and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)) \
 		or Game.joy_trigger(JOY_AXIS_TRIGGER_RIGHT) or Game.joy_btn([JOY_BUTTON_RIGHT_SHOULDER])
-	var want_heavy := Input.is_physical_key_pressed(KEY_F) or (captured and Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE)) \
-		or Game.joy_btn([JOY_BUTTON_X])
-	blocking = want_block and attack_t < 0.0
+	if want_block and attack_t >= 0.0 and not hit_done:      # 蓄势时按格挡：收招（虚晃）
+		attack_t = -1.0
+		holding = false
+		cd = 0.12
+	blocking = want_block and attack_t < 0.0 and stagger_t <= 0.0
+	if not want_attack:
+		holding = false
 	sprinting = Input.is_physical_key_pressed(KEY_SHIFT) or Game.joy_btn([JOY_BUTTON_LEFT_STICK])
 	var sp := move_speed
 	if sprinting:
@@ -581,27 +690,40 @@ func _player_input() -> Vector3:
 		last_mv = mv.normalized()
 	if blocking or attack_t >= 0.0:
 		face(f)
-	if not blocking and attack_t < 0.0 and cd <= 0.0:
-		if want_heavy:
-			start_attack(wp.heavy)
-		elif want_attack:
+	if not blocking and attack_t < 0.0 and cd <= 0.0 and stagger_t <= 0.0:
+		if want_attack and not atk_prev:
 			start_attack(_pick_player_move(mv.dot(f), mv.dot(r)))
+			holding = true
+			hold_t = 0.0
+	atk_prev = want_attack
 	if battle.siege and mv.length() > 0.3 and attack_t < 0.0:
 		battle.try_link(self, mv)
 	return mv * sp
 
 
-# 按出手瞬间的方向键决定招式：左右=横斩方向，后=变招，疾跑前冲=冲刺，其余走连招
+# 四个方向的出手：按下攻击键的那一瞬，视角（鼠标 / 右摇杆）正往哪边带，兵器就从哪边来——
+# 往右带 = 自右向左斩，往左带 = 自左向右斩，往上带 = 当头劈下，往下带 = 突刺。
+# 视角没动就看脚下：推着左右 = 横斩，后退 = 下劈，前进 = 突刺；都没有，就用上一招的方向。
 func _pick_player_move(fz: float, rx: float) -> String:
 	if is_ranged():
 		return "shoot"
-	if sprinting and fz > 0.5:
-		return "dash"
-	if absf(rx) > 0.35 and absf(rx) >= absf(fz):
-		return "slash_r" if rx > 0.0 else "slash_l"
-	if fz < -0.35:
-		return wp.back
-	return ""
+	var la: Vector2 = battle.look_acc
+	var pick := ""
+	if la.length() > 5.0:
+		if absf(la.x) >= absf(la.y):
+			pick = "slash_r" if la.x > 0.0 else "slash_l"
+		else:
+			pick = "chop" if la.y < 0.0 else "thrust"
+	elif absf(rx) > 0.35 and absf(rx) >= absf(fz):
+		pick = "slash_r" if rx > 0.0 else "slash_l"
+	elif fz < -0.35:
+		pick = "chop"
+	elif fz > 0.35:
+		pick = "thrust"
+	if pick == "":
+		pick = last_pick if last_pick != "" else ("thrust" if weapon == "spear" else "slash_r")
+	last_pick = pick
+	return pick
 
 
 func start_attack(move_name: String) -> void:
@@ -616,10 +738,16 @@ func start_attack(move_name: String) -> void:
 			finisher = combo.size() > 1 and combo_i % combo.size() == 0
 		else:
 			move_name = combo[randi() % combo.size()]
+	if is_player and not Game.autopilot and MOVES[move_name].has("shot") and ammo <= 0:
+		battle._msg(Lang.t("箭已用尽——换兵器吧"))
+		cd = 0.4
+		return
 	cur_move = move_name
 	move = MOVES[move_name]
 	# AI 出招更慢，留给玩家反应的时间
 	var tm: float = float(wp.speed) * (1.0 if is_player else (1.5 if is_general else 1.8)) * atk_time
+	if is_player and item_id != "":
+		tm = 100.0 / w_spd * atk_time      # 玩家的出手快慢看手里这件兵器
 	windup = float(move.w) * tm
 	swing = float(move.s) * tm
 	attack_t = 0.0
@@ -633,9 +761,6 @@ func start_attack(move_name: String) -> void:
 	if is_player and not Game.autopilot:
 		rotation.y = atan2(sin(battle.yaw), cos(battle.yaw))
 		face_yaw = rotation.y
-	if move_name == "dash":
-		kb = forward() * 13.0
-		invuln = 0.2
 
 
 func dodge() -> void:
@@ -647,13 +772,20 @@ func dodge() -> void:
 	kb = d * 17.0
 	invuln = 0.35
 	dodge_cd = 0.9
+	face(d)
+	model.roll()
 
 
 func _do_hit() -> void:
-	var power: float = dmg * float(wp.dmg) * float(move.d) * (1.25 if finisher else 1.0) * atk_mult
+	var power: float = dmg * float(wp.dmg) * float(move.d) * atk_mult
+	if is_player:
+		if item_id != "":      # 斩还是刺，各算各的伤害
+			var stat := w_prc if ["thrust", "shoot", "power_shot"].has(cur_move) else w_cut
+			power = dmg * stat / 30.0 * float(move.d)
+		power *= 1.0 + minf(hold_t, 0.5) * 0.5      # 蓄势半秒，多两成五的力道
+		hold_t = 0.0
+		holding = false
 	var brk: bool = move.has("brk") or hit_brk
-	if charge:
-		power *= charge_mult
 	# 攻方在城门前出手：砍门
 	if battle.siege and team == 0 and zone == 0 and not battle.gate_open and absf(position.x) < 5.0 and position.z < -43.0 and forward().z < -0.3:
 		battle.hit_gate(power)
@@ -662,26 +794,34 @@ func _do_hit() -> void:
 		return
 	var fwd := forward()
 	var r: float = reach + float(move.r) + 0.4
-	var kbf: float = float(move.kb) * (1.6 if charge else 1.0)
-	if not is_player and not is_general:
-		# 小兵只打眼前的对手
-		if target != null and is_instance_valid(target) and not target.dead and position.distance_to(target.position) < r + 0.2:
-			target.take_damage(power * randf_range(0.8, 1.2) * (anti_cav if target.mounted else 1.0), self, position, brk, kbf)
+	var kbf: float = float(move.kb)
+	# 一击只中一人：先看盯着的那个，够不着再找兵器扫得到的最近一个
+	var hit = null
+	if not is_player and target != null and is_instance_valid(target) and not target.dead and position.distance_to(target.position) < r + 0.2:
+		hit = target
+	else:
+		var best := INF
+		for e in battle.units[1 - team]:
+			if e.dead:
+				continue
+			var to: Vector3 = e.position - position
+			var d := to.length()
+			if d < r and d < best and (d < 0.9 or fwd.dot(to / d) > float(move.arc)):
+				best = d
+				hit = e
+	if hit == null:
 		return
-	var maxn := int(move.n)
-	if is_general:
-		maxn = mini(maxn, 4 if brk else 2)
-	var cands: Array = []
-	for e in battle.units[1 - team]:
-		if e.dead:
-			continue
-		var to: Vector3 = e.position - position
-		var d := to.length()
-		if d < r and (d < 0.9 or fwd.dot(to / d) > float(move.arc)):
-			cands.append([d, e])
-	cands.sort_custom(func(a, b): return a[0] < b[0])
-	for i in mini(maxn, cands.size()):
-		cands[i][1].take_damage(power * randf_range(0.9, 1.1), self, position, brk, kbf)
+	# 速度加成：迎着对手冲过去的一击更重，边退边打的轻
+	var dir: Vector3 = hit.position - position
+	dir.y = 0
+	var rel: float = (velocity - hit.velocity).dot(dir.normalized()) if dir.length() > 0.01 else 0.0
+	var sp_mult := clampf(1.0 + rel * 0.045, 0.75, 1.8)
+	if charge and rel > 2.5:
+		sp_mult *= charge_mult
+		kbf *= 1.6
+	if is_player and absf(sp_mult - 1.0) > 0.08:
+		battle.hit_note = Lang.t("　速度 %+d%%") % roundi((sp_mult - 1.0) * 100.0)
+	hit.take_damage(power * sp_mult * randf_range(0.9, 1.1) * (anti_cav if hit.mounted else 1.0), self, position, brk, kbf)
 
 
 func _shoot(power: float, brk: bool) -> void:
@@ -690,6 +830,10 @@ func _shoot(power: float, brk: bool) -> void:
 	var tgt = target
 	if is_player and not Game.autopilot:
 		tgt = battle.player_aim()
+		if tgt == null:      # 没有贴近准星的目标：箭朝准星所指飞去
+			aim = battle.aim_point()
+			var da := origin.distance_to(aim) / ARROW_SPEED
+			aim.y += 0.5 * ARROW_G * da * da
 	if tgt != null and is_instance_valid(tgt) and not tgt.dead:
 		var d := origin.distance_to(tgt.position)
 		var t := d / ARROW_SPEED
@@ -697,6 +841,9 @@ func _shoot(power: float, brk: bool) -> void:
 	var dir := (aim - origin).normalized()
 	if not is_player:
 		dir = dir.rotated(Vector3.UP, randf_range(-0.045, 0.045))
+	if is_player:
+		ammo = maxi(0, ammo - 1)
+		power *= (1.0 + Game.sk("draw") * 0.08) / (1.0 + Game.sk("strike") * 0.06)
 	battle.spawn_arrow(origin, dir * ARROW_SPEED, power, team, self, brk)
 	Sfx.play_at("bow", position, 0.0 if is_player else -4.0)
 
@@ -708,6 +855,7 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 	to.y = 0
 	var dir := to.normalized() if to.length() > 0.01 else Vector3.FORWARD
 	var blocked := false
+	var parried := false
 	if blocking and forward().dot(dir) > 0.2:
 		if brk and not block_firm:
 			block_t = 0.0
@@ -715,15 +863,46 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 			cd = maxf(cd, 0.7)      # 被破防，硬直
 		else:
 			blocked = true
-			amount *= float(wp.block) * block_mult
+			amount *= (shield_blk if (is_player and model.has_shield) else float(wp.block)) * block_mult
 			kbf *= 0.3
+			if is_player and block_age < 0.28 and from != null and is_instance_valid(from) and not from.is_ranged() \
+					and from.position.distance_to(position) < 5.0:
+				amount = 0.0      # 完美招架：对手被震开，露出破绽
+				parried = true
+				from.stagger(0.9)
+				cd = 0.0
 			if counter:
 				cd = 0.0      # 先登：挡住就还手
 				block_t = 0.0
-	amount *= 1.0 - armor_def
+	if mounted and horse_hp > 0.0 and not blocked and randf() < 0.3:
+		# 这一下落在马身上
+		horse_hp -= amount
+		Sfx.play_at("hit", position, 0.0 if (is_player or from == battle.player) else -4.0)
+		battle.last_hit_t = battle.clock
+		if horse_hp <= 0.0:
+			_unhorse(from)
+		elif from == battle.player:
+			battle._feed(Lang.t("击中战马　%d") % roundi(amount), Color("#cfd6e0"))
+		return
+	if is_player and not arm.is_empty():
+		# 打在哪儿算哪儿的甲：头一成五、腿两成五、其余在身上；没护住的头挨得更重
+		var roll := randf()
+		var av: float = float(arm.head) if roll < 0.15 else (float(arm.legs) if roll < 0.4 else float(arm.body))
+		amount *= (1.0 - av / (av + 60.0)) * (1.25 if roll < 0.15 else 1.0)
+	else:
+		amount *= 1.0 - armor_def
+		if not blocked:
+			var roll2 := randf()
+			if roll2 < 0.12:
+				amount *= 1.6
+				if from == battle.player:
+					battle.hit_note = Lang.t("　头部！") + battle.hit_note
+			elif roll2 < 0.35:
+				amount *= 0.85
 	hp -= amount
 	Sfx.play_at("clang" if blocked else "hit", position, 2.0 if (is_player or from == battle.player) else -3.0)
 	battle.last_hit_t = battle.clock
+	battle.fx_hit(self, from, amount, blocked, parried)
 	kb -= dir * kbf * (0.5 if (is_general or is_player) else 1.0)
 	if not is_player and not is_general and not blocked and attack_t >= 0.0 and not hit_done:
 		attack_t = -1.0            # 小兵挨打会被打断出招
@@ -741,4 +920,18 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 		if hp_quad != null:
 			hp_quad.visible = false
 		Sfx.play_at("die", position, -2.0)
+		model.die()
 		battle.on_death(self, from)
+
+
+# 被震开 / 打出硬直：一时出不了招，也举不起挡
+func stagger(t: float) -> void:
+	if dead:
+		return
+	stagger_t = maxf(stagger_t, t)
+	attack_t = -1.0
+	holding = false
+	blocking = false
+	block_t = 0.0
+	cd = maxf(cd, t)
+	model.flinch = 1.0

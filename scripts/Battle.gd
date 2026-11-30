@@ -4,7 +4,8 @@ extends Node3D
 
 const FighterScript = preload("res://scripts/Fighter.gd")
 const HumanoidScript = preload("res://scripts/Humanoid.gd")
-const MAX_AGENTS := 60
+const FIELD_TOTAL := 240      # 场上两军合计至多这么多人；各方上场多少，按投入的总兵力分
+const FIELD_MIN := 50         # 兵再少的一方，场上也至少站这么多（人不够就全上）
 
 var b: Dictionary
 var world: Node3D
@@ -16,6 +17,16 @@ var gens_alive := [0, 0]
 var names := ["", ""]
 var colors := [Color.WHITE, Color.WHITE]
 var scale_troops := 1.0
+var pool := [0, 0]            # 还没上场的人：场上有人倒下就补上来
+var field_cap := [0, 0]
+var next_roster := 0
+var ridx: Array = []            # 能上阵的随军在名册里的位置
+var look_acc := Vector2.ZERO    # 视角最近往哪边带（决定出手方向）
+var hit_note := ""            # 这一击附带的说明（速度加成、打在头上）
+var spectating := false       # 你倒下了，战斗还在继续
+var spec = null
+var dir_arrow: Polygon2D
+var crowded := false          # 场上人多：远处的人动作更新得更稀，物理帧也放慢些
 var z_min := -68.0
 var player = null
 var pteam := 0
@@ -23,7 +34,13 @@ var cam: Camera3D
 var cam_target := Vector3.ZERO
 var yaw := 0.0
 var pitch := 0.32
-var cam_dist := 7.0
+var cam_dist := 4.8
+var shake := 0.0
+var fx_pool: Array = []
+var fx_i := 0
+var feed: Array = []          # 战况播报：[文字, 颜色, 剩余秒数]
+var feed_lbl: RichTextLabel
+var cross: Label
 var over := false
 var winner := -1
 var numeric := false
@@ -31,7 +48,9 @@ var retreated := false
 var kills := 0
 var gen_kills := 0
 var player_down := false
-var squad_order := 0
+var orders := {"inf": 0, "arc": 0, "cav": 0}      # 各兵种的号令：0 冲锋 1 跟随 2 坚守
+var order_sel := "all"      # 眼下号令对谁下
+const ORDER_SELS := ["all", "inf", "arc", "cav"]
 var squad_n := 0
 var check_t := 0.0
 var end_t := -1.0
@@ -100,6 +119,8 @@ func _ready() -> void:
 	add_child(world)
 	names = [Game.fname(b.att_f), Game.fname(b.def_f)]
 	colors = [Game.fcolor(b.att_f), Game.fcolor(b.def_f)]
+	if b.has("foe"):
+		names[0] = str(b.foe)
 	if b.type == "bandit":
 		names[1] = Lang.t("官军") if b.def_f != "" else Lang.t("义勇")
 		colors[0] = Color("#4a3a2a")
@@ -250,14 +271,26 @@ func _build_env() -> void:
 	env.fog_enabled = true
 	env.fog_light_color = Color(str(bio.fog))
 	env.fog_density = float(bio.fogd)
+	env.ssao_enabled = true
+	env.ssao_radius = 1.2
+	env.ssao_intensity = 1.6
+	env.glow_enabled = true
+	env.glow_intensity = 0.5
+	env.glow_bloom = 0.05
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.08
+	env.adjustment_saturation = 1.08
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48, 35, 0)
-	sun.light_energy = 1.25
+	sun.light_energy = 1.35
+	sun.light_color = Color("#fff1dc")
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 70.0
+	sun.directional_shadow_max_distance = 80.0
+	sun.directional_shadow_blend_splits = true
+	sun.shadow_blur = 1.4
 	add_child(sun)
 	cam = Camera3D.new()
 	cam.fov = 68
@@ -293,6 +326,7 @@ func _build_env() -> void:
 	rng.seed = hash(str(b.to))
 	_make_terrain(rng, gm)
 	var snow: bool = bio.snow
+	_grass(rng, snow)
 	# 远山
 	var mcol := Color(str(bio.mount))
 	for i in 26:
@@ -321,8 +355,9 @@ func _build_env() -> void:
 			crown = _mesh(HumanoidScript.ball(1.9), tc, p + Vector3(0, 3.6 * sc, 0))
 			crown.scale = Vector3(sc, sc * 0.85, sc)
 		else:
-			crown = _mesh(HumanoidScript.cyl(0.0, 1.7, 4.2), tc, p + Vector3(0, 4.2 * sc, 0))
+			crown = _mesh(HumanoidScript.cyl(0.0, 1.7, 3.4), tc, p + Vector3(0, 3.6 * sc, 0))
 			crown.scale = Vector3.ONE * sc
+			_mesh(HumanoidScript.cyl(0.0, 1.25, 2.8), tc.lightened(0.06), p + Vector3(0, 5.2 * sc, 0)).scale = Vector3.ONE * sc      # 松树多一层塔尖
 	# 石块
 	for i in int(bio.rocks):
 		var p2 := Vector3(rng.randf_range(-80, 80), 0.2, rng.randf_range(-80, 80))
@@ -353,6 +388,45 @@ func _build_env() -> void:
 	if not siege:
 		_banner(Vector3(-16, 0, -40), colors[1])
 		_banner(Vector3(16, 0, -40), colors[1])
+
+
+# 草丛：一次绘制的大批小草簇，贴着地势
+func _grass(rng: RandomNumberGenerator, snow: bool) -> void:
+	var desert: bool = str(bio.name).contains("漠")
+	var n := 2500 if (desert or snow) else 12000
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	var blade := HumanoidScript.cyl(0.0, 0.05, 0.3, 3)
+	mm.mesh = blade
+	mm.instance_count = n
+	var c0 := Color(str(bio.g0)).darkened(0.12)
+	var c1 := Color(str(bio.g1)).lightened(0.04)
+	if snow:
+		c0 = Color("#a8a890")
+		c1 = Color("#d8d8c8")
+	var k := 0
+	var tries := 0
+	while k < n and tries < n * 4:
+		tries += 1
+		var x := rng.randf_range(-110.0, 110.0)
+		var z := rng.randf_range(-60.0, 110.0)
+		if siege and z < -38.0:
+			continue
+		var sc := rng.randf_range(0.5, 1.1)
+		var b := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(-0.25, 0.25))
+		mm.set_instance_transform(k, Transform3D(b.scaled(Vector3(sc, sc * rng.randf_range(0.7, 1.4), sc)), Vector3(x, ground_y(x, z) + 0.12 * sc, z)))
+		mm.set_instance_color(k, c0.lerp(c1, rng.randf()))
+		k += 1
+	mm.visible_instance_count = k
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	var gm := StandardMaterial3D.new()
+	gm.vertex_color_use_as_albedo = true
+	gm.roughness = 1.0
+	mi.material_override = gm
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	world.add_child(mi)
 
 
 # 生成地势并铺一张跟着起伏的地面网格
@@ -1040,14 +1114,18 @@ func try_link(f, mv: Vector3) -> void:
 func _general_weapon(gname: String) -> String:
 	if DB.GENERAL_WEAPONS.has(gname):
 		return DB.GENERAL_WEAPONS[gname]
+	var cw := str(Game.comp(gname).get("weapon", ""))
+	if cw != "":
+		return cw
 	return ["glaive", "spear", "dao"][absi(hash(gname)) % 3]
 
 
-func _add_unit(team: int, kind: String, pos: Vector3, gname := "", war := 50, weapon := "dao", mounted := false, coat := ""):
+func _add_unit(team: int, kind: String, pos: Vector3, gname := "", war := 50, weapon := "dao", mounted := false, coat := "", face_key := ""):
 	var f = FighterScript.new()
 	world.add_child(f)
 	if coat == "":
 		coat = HORSE_COATS[randi() % HORSE_COATS.size()]
+	f.face_key = face_key
 	f.setup(self, team, colors[team], kind, gname, war, weapon, mounted, Color(coat))
 	f.position = pos
 	f.rotation.y = 0.0 if team == 0 else PI
@@ -1059,14 +1137,25 @@ func _add_unit(team: int, kind: String, pos: Vector3, gname := "", war := 50, we
 
 
 func _spawn_all() -> void:
+	# 有多少人就是多少人：两军都上得了场就全上；人多了，场上的名额按双方总兵力的比例分，其余在后队候着、分批增援
 	var n := [0, 0]
-	if b.type == "bandit" or palace:
-		n = [troops[0], troops[1]]
-		scale_troops = 1.0
-	else:
-		scale_troops = maxf(1.0, maxi(troops[0], troops[1]) / float(MAX_AGENTS))
-		for t in 2:
-			n[t] = clampi(roundi(troops[t] / scale_troops), 2, MAX_AGENTS)
+	scale_troops = 1.0
+	var total: int = troops[0] + troops[1]
+	var wt := [float(troops[0]), float(troops[1])]
+	wt[pteam] *= 1.0 + Game.sk("tactics") * 0.08      # 战术：己方多占些名额
+	for t in 2:
+		if total <= FIELD_TOTAL:
+			n[t] = troops[t]
+		else:
+			var share := roundi(FIELD_TOTAL * wt[t] / (wt[0] + wt[1]))
+			n[t] = clampi(share, mini(troops[t], FIELD_MIN), mini(troops[t], FIELD_TOTAL - mini(troops[1 - t], FIELD_MIN)))
+		pool[t] = troops[t] - n[t]
+		field_cap[t] = n[t]
+	crowded = n[0] + n[1] > 130
+	Engine.max_physics_steps_per_frame = 2      # 卡的时候宁可慢一点，不要越补越卡
+	Engine.physics_ticks_per_second = 40 if crowded else 60
+	get_viewport().mesh_lod_threshold = 3.0 if crowded else 1.0
+	ridx = [] if b.type == "arena" else Game.fit_idx()
 	var gen_lists: Array = [b.att_gens, b.def_gens]
 	var spread := 22.0 if b.type == "bandit" else (30.0 if not palace else (float(hall.front) - float(hall.back)) * 0.3)
 	var cols := 15 if not palace else (6 if x_lim < 12.0 else (8 if x_lim < 16.0 else 10))
@@ -1076,13 +1165,13 @@ func _spawn_all() -> void:
 		var gl: Array = gen_lists[team]
 		for i in gl.size():
 			var g = Game.gens.get(gl[i], null)
-			var war := int(g.war) if g != null else 60
+			var war := int(g.war) if g != null else Game.comp_war(str(gl[i]))
 			var gcoat := str(Game.item(str(DB.GENERAL_HORSES.get(gl[i], ""))).get("col", ""))
 			_add_unit(team, "general", Vector3((i - (gl.size() - 1) / 2.0) * 6.0, 0, z0 - back * 2.0), gl[i], war, _general_weapon(gl[i]), (war >= 80 or gcoat != "") and not palace, gcoat)
 			gens_alive[team] += 1
 			had_gens[team] = true
 		var soldier_kind := "bandit" if (b.type == "bandit" and team == 0) else "soldier"
-		var big_squad: bool = team == pteam and Game.squad_size() > 24      # 亲兵多了就居中列阵
+		var big_squad: bool = team == pteam and ridx.size() > 24      # 亲兵多了就居中列阵
 		var px := (x_lim - 6.5) if palace else (0.0 if big_squad else 13.0)
 		var sq_cols := 6 if (palace or not big_squad) else 12
 		var vet_lv := float(b.get("att_vet" if team == 0 else "def_vet", 0.0))
@@ -1094,9 +1183,12 @@ func _spawn_all() -> void:
 			player = _add_unit(team, "player", Vector3(px, 0, pz), str(Game.player.name), 50,
 				str(Game.item(wslots[0]).w), not horse.is_empty() and defense != "wall" and not palace, str(horse.get("col", "")))
 			player.set_item(wslots[0], false)
-			sq = mini(Game.squad_size(), n[team])
+			sq = mini(ridx.size(), n[team])
 			squad_n = sq
-		var roster: Array = Game.squad() if team == pteam else []
+		var roster: Array = []
+		if team == pteam:
+			for ri0 in ridx:
+				roster.append(Game.player.squad[ri0])
 		var rest: int = n[team] - sq
 		var n_cav := 0 if (b.type == "bandit" or palace) else int(rest * 0.15)
 		for i in n[team]:
@@ -1128,12 +1220,12 @@ func _spawn_all() -> void:
 			if soldier_kind == "bandit":
 				wpn = "bow" if i % 6 == 5 else "saber"
 				mt = false
-			var u = _add_unit(team, soldier_kind, pos, "", 50, wpn, mt)
+			var u = _add_unit(team, soldier_kind, pos, "", 50, wpn, mt, "", str(roster[i].name) if i < sq else "")
 			u.in_squad = i < sq
 			if u.in_squad:
 				# 每个亲兵按自己的等级得到加成与专长
-				u.roster_i = i
-				squad_res[i] = {"i": i, "alive": true, "kills": 0}
+				u.roster_i = ridx[i]
+				squad_res[ridx[i]] = {"i": ridx[i], "alive": true, "kills": 0}
 				u.apply_troop(str(roster[i].k), Game.level_of(int(roster[i].xp)))
 			elif soldier_kind == "soldier" and vet_lv > 0.0:
 				# 不是亲兵的士兵：按所在军队的训练度定等级，同样有加成、专长和外观
@@ -1146,7 +1238,56 @@ func _spawn_all() -> void:
 				u.dmg *= 1.15
 			if b.type == "bandit" and team == 0:
 				u.position += Vector3(randf_range(-4, 4), 0, randf_range(-3, 3))
-		initial[team] = units[team].size()
+		initial[team] = units[team].size() + pool[team]
+		if team == pteam:
+			next_roster = sq
+
+
+# 增援：场上的人少于上限、后面还有人，就从本阵后方补上来
+func _reinforce() -> void:
+	for team in 2:
+		var k := 0
+		while pool[team] > 0 and soldiers_alive(team) < field_cap[team] and k < 3:
+			k += 1
+			pool[team] -= 1
+			var back := 1.0 if team == 0 else -1.0
+			var pos := Vector3(randf_range(-16.0, 16.0), 0, back * (58.0 if siege else 46.0))
+			var zone := 0
+			if siege and team == 1:      # 守军的后援从城里出来
+				pos = Vector3(randf_range(-18.0, 18.0), 0, -70.0 + randf_range(-3.0, 3.0))
+				zone = 2
+			elif palace:
+				pos = Vector3(randf_range(-x_lim + 2.0, x_lim - 2.0), 0, (float(hall.front) - 2.0) if team == 0 else (float(hall.back) + 2.0))
+			var wpn: String = ["dao", "spear", "spear", "bow"][randi() % 4]
+			var mt := false
+			var kind := "bandit" if (b.type == "bandit" and team == 0) else "soldier"
+			if kind == "bandit":
+				wpn = "bow" if randi() % 6 == 5 else "saber"
+			var roster: Array = Game.player.squad if team == pteam else []
+			var ri := -1
+			if team == pteam and next_roster < ridx.size():
+				ri = ridx[next_roster]
+				next_roster += 1
+				var rk := str(roster[ri].k)
+				wpn = "spear" if rk == "cav" else rk
+				mt = rk == "cav" and not palace and not (siege and zone != 0)
+			if not siege and not palace:
+				pos.y = ground_y(pos.x, pos.z)
+			var u = _add_unit(team, kind, pos, "", 50, wpn, mt, "", str(roster[ri].name) if ri >= 0 else "")
+			if siege:
+				u.place(pos, zone)
+			if ri >= 0:
+				u.in_squad = true
+				u.roster_i = ri
+				squad_res[ri] = {"i": ri, "alive": true, "kills": 0}
+				u.apply_troop(str(roster[ri].k), Game.level_of(int(roster[ri].xp)))
+			elif kind == "soldier":
+				var vet_lv := float(b.get("att_vet" if team == 0 else "def_vet", 0.0))
+				var slv := clampi(int(vet_lv) + (1 if randf() < vet_lv - int(vet_lv) else 0), 0, 5)
+				if slv > 0:
+					u.apply_troop(_troop_key(u), slv)
+		if k > 0 and team == pteam:
+			_feed(Lang.t("援兵上来了　（后队还有 %d 人）") % pool[team], Color("#b8d8ff"))
 
 
 func _troop_key(u) -> String:
@@ -1176,24 +1317,97 @@ func nearest_enemy(f):
 
 # 玩家放箭时的辅助瞄准：镜头正前方小夹角内最近的敌人
 func player_aim():
-	var f := Vector3(-sin(yaw), 0, -cos(yaw))
+	var f := -cam.global_transform.basis.z
+	var from := cam.global_position
 	var best = null
 	var best_s := INF
 	for e in units[1 - pteam]:
 		if e.dead:
 			continue
-		var to: Vector3 = e.position - player.position
+		var to: Vector3 = e.position + Vector3(0, 1.1, 0) - from
 		var d := to.length()
-		if d > 60.0 or d < 0.5:
+		if d > 70.0 or d < 1.5:
 			continue
 		var c := f.dot(to / d)
-		if c < 0.95:
+		if c < 0.992:
 			continue
-		var s := d * (1.0 + (1.0 - c) * 40.0)
+		var s := d * (1.0 + (1.0 - c) * 200.0)
 		if s < best_s:
 			best_s = s
 			best = e
 	return best
+
+
+# 准星所指的远处一点
+func aim_point() -> Vector3:
+	return cam.global_position + (-cam.global_transform.basis.z) * 70.0
+
+
+# 打中了：血花或火星、战况播报；与玩家有关的再加打击停顿、镜头震动、手柄震动
+func fx_hit(victim, from, amount: float, blocked: bool, parried: bool) -> void:
+	var mine: bool = from == player or victim == player
+	var at: Vector3 = victim.position + Vector3(0, 2.0 if victim.mounted else 1.25, 0)
+	if mine or at.distance_squared_to(Sfx.listener) < 900.0:
+		if fx_pool.size() < 14:
+			var np := CPUParticles3D.new()
+			np.one_shot = true
+			np.emitting = false
+			np.amount = 14
+			np.lifetime = 0.45
+			np.explosiveness = 1.0
+			np.direction = Vector3.UP
+			np.spread = 70.0
+			np.initial_velocity_min = 1.5
+			np.initial_velocity_max = 4.0
+			np.gravity = Vector3(0, -9.0, 0)
+			np.scale_amount_min = 0.5
+			np.scale_amount_max = 1.2
+			var qm := SphereMesh.new()
+			qm.radius = 0.035
+			qm.height = 0.07
+			qm.radial_segments = 4
+			qm.rings = 2
+			var pmat := StandardMaterial3D.new()
+			pmat.vertex_color_use_as_albedo = true
+			pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			qm.material = pmat
+			np.mesh = qm
+			world.add_child(np)
+			fx_pool.append(np)
+		var p: CPUParticles3D = fx_pool[fx_i % fx_pool.size()]
+		fx_i += 1
+		p.position = at
+		p.color = Color("#ffd98a") if blocked else Color("#9a1010")
+		p.restart()
+	if not mine:
+		return
+	if from != player:
+		hit_note = ""
+	if victim == player:
+		shake = maxf(shake, 0.12 if blocked else 0.3)
+		if parried:
+			_feed(Lang.t("完美招架！"), Color("#ffe08a"))
+		elif blocked:
+			_feed(Lang.t("挡住了　-%d") % roundi(amount), Color("#cfd6e0"))
+		else:
+			_feed(Lang.t("你被击中　-%d") % roundi(amount), Color("#ff8a7a"))
+	else:
+		if blocked:
+			_feed(Lang.t("被对手挡下"), Color("#cfd6e0"))
+		else:
+			_feed(Lang.t("击中　%d") % roundi(amount) + hit_note, Color("#b8e6a0"))
+			if not Game.autopilot and DisplayServer.get_name() != "headless":      # 打击停顿
+				Engine.time_scale = 0.12
+				get_tree().create_timer(0.055, true, false, true).timeout.connect(func(): Engine.time_scale = 1.0)
+	hit_note = ""
+	for d in Input.get_connected_joypads():
+		Input.start_joy_vibration(d, 0.4, 0.2 if blocked else 0.7, 0.12)
+
+
+func _feed(txt: String, col: Color) -> void:
+	feed.append([Lang.fix(txt), col, 3.5])
+	while feed.size() > 6:
+		feed.pop_front()
 
 
 func spawn_arrow(origin: Vector3, vel: Vector3, dmg: float, team: int, from, brk: bool) -> void:
@@ -1281,8 +1495,25 @@ func on_death(f, from) -> void:
 		_roll_loot(f)
 	if f == player:
 		player_down = true
-		_msg(Lang.t("你身负重伤，倒下了……"))
-		_finish_numeric()
+		if Game.autopilot or over or units[pteam].is_empty():
+			_msg(Lang.t("你身负重伤，倒下了……"))
+			_finish_numeric()
+		else:      # 部下还在厮杀：看着他们打完
+			spectating = true
+			_msg(Lang.t("你身负重伤，倒下了……部下仍在厮杀。\n（Tab / ＋：不看了，交给余部了结）"))
+			msg_t = 8.0
+
+
+# 倒下的战马留在原地
+func drop_horse(at: Vector3, ry: float, col: Color, team: int) -> void:
+	var hp := HumanoidScript.new()
+	world.add_child(hp)
+	hp.build_horse_only(colors[team], col)
+	hp.position = at + Vector3(0, 0.25, 0)
+	hp.rotation = Vector3(0, ry, PI / 2)
+	get_tree().create_timer(14.0).timeout.connect(func():
+		if is_instance_valid(hp):
+			hp.queue_free())
 
 
 # 亲手击破的敌人有机会留下兵器或战马
@@ -1301,7 +1532,7 @@ func _roll_loot(f) -> void:
 		elif f.mounted and randf() < 0.45:
 			id = _fresh(Game.random_item("horse", "", 1, top))
 		elif randf() < 0.25:
-			id = _fresh(Game.random_item("armor", "", 1, top))
+			id = _fresh(Game.random_item(["armor", "head", "boots", "shield"][randi() % 4], "", 1, top))
 	elif f.mounted and randf() < 0.12:
 		id = _fresh(Game.random_item("horse", "", 0, 1))
 	elif randf() < 0.03:
@@ -1320,9 +1551,10 @@ func _fresh(id: String) -> String:
 
 func _check_rout() -> void:
 	for team in 2:
-		var cnt: int = units[team].size()
+		var cnt: int = units[team].size() + pool[team]
 		var frac := cnt / float(maxi(1, initial[team]))
-		var routed: bool = frac <= 0.2 or (had_gens[team] and gens_alive[team] <= 0 and frac <= 0.5)
+		var rf: float = Game.rout_frac() if (team == pteam and b.type != "arena") else 0.2      # 自己这边看士气
+		var routed: bool = frac <= rf or (had_gens[team] and _real_gens(team) and gens_alive[team] <= 0 and frac <= 0.5)
 		if team == 1 and last_stand:
 			routed = false      # 无路可退，战至最后一人
 		if cnt == 0 or routed:
@@ -1335,6 +1567,14 @@ func _check_rout() -> void:
 			return
 
 
+# 这一方有没有正经的将领（同伴不算：同伴倒下不至于全军溃散）
+func _real_gens(team: int) -> bool:
+	for g in (b.att_gens if team == 0 else b.def_gens):
+		if Game.gens.has(g) and str(Game.gens[g].get("held", "")) != "comp":
+			return true
+	return false
+
+
 func _finish_numeric() -> void:
 	if over:
 		return
@@ -1345,6 +1585,7 @@ func _finish_numeric() -> void:
 		for u in units[team]:
 			if not u.dead:
 				pw[team] += u.hp * u.dmg
+		pw[team] += pool[team] * 500.0
 	if retreated and b.leads:
 		winner = 1 - pteam
 	else:
@@ -1355,7 +1596,7 @@ func _finish_numeric() -> void:
 func _make_result() -> void:
 	var left := [0, 0]
 	for team in 2:
-		var alive := minf(troops[team], soldiers_alive(team) * scale_troops)
+		var alive := minf(troops[team], soldiers_alive(team) + pool[team])
 		if team == winner:
 			alive = alive * 0.75 if numeric else alive + 0.3 * (troops[team] - alive)
 		else:
@@ -1405,6 +1646,11 @@ func _show_result() -> void:
 	result_panel = _panel(title, Color("#ffd98a") if won else Color("#c06060"), body, [[next, _leave]])
 
 
+func _exit_tree() -> void:
+	Engine.physics_ticks_per_second = 60
+	Engine.max_physics_steps_per_frame = 8
+
+
 func _leave() -> void:
 	get_tree().paused = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -1433,13 +1679,38 @@ func _process(delta: float) -> void:
 	if not over and clock - last_hit_t > 45.0:
 		_finish_numeric()      # 两军久不接战：按余部实力了结
 	var js: Vector2 = Game.joy_stick(1)
+	look_acc = look_acc * exp(-delta * 7.0) + js * delta * 420.0
+	_update_arrow()
+	if spectating and not over:
+		if spec == null or not is_instance_valid(spec) or spec.dead:
+			spec = null
+			var bd := INF
+			for u in units[pteam]:
+				var dd: float = u.position.distance_squared_to(cam_target)
+				if not u.dead and dd < bd:
+					bd = dd
+					spec = u
+			if spec == null:
+				_finish_numeric()
 	yaw -= js.x * delta * 2.8
-	pitch = clampf(pitch + js.y * delta * 1.6, -0.05, 1.15)
+	pitch = clampf(pitch + js.y * delta * 1.6, -0.45, 1.15)
+	shake = maxf(0.0, shake - delta * 1.6)
 	_update_cam(minf(1.0, delta * 14.0))
+	if not feed.is_empty():
+		var bb := ""
+		for it in feed:
+			it[2] -= delta
+			bb += "[color=#%s]%s[/color]\n" % [Color(it[1], clampf(it[2], 0.0, 1.0)).to_html(true), it[0]]
+		feed = feed.filter(func(x): return x[2] > 0.0)
+		feed_lbl.text = bb
+	elif feed_lbl.text != "":
+		feed_lbl.text = ""
+	cross.visible = is_instance_valid(player) and player.is_ranged() and not over
 	if not over:
 		check_t -= delta
 		if check_t <= 0.0:
 			check_t = 0.4
+			_reinforce()
 			_check_rout()
 	elif end_t > 0.0:
 		end_t -= delta
@@ -1452,15 +1723,49 @@ func _process(delta: float) -> void:
 	_update_hud()
 
 
+# 准星旁的小箭头：下一击从哪边来
+func _update_arrow() -> void:
+	if dir_arrow == null:
+		return
+	var show: bool = is_instance_valid(player) and not player.dead and not player.is_ranged() and not over
+	dir_arrow.visible = show
+	if not show:
+		return
+	var mv: String = player.cur_move if player.attack_t >= 0.0 else ""
+	if mv == "":
+		var la := look_acc
+		if la.length() > 5.0:
+			mv = ("slash_r" if la.x > 0.0 else "slash_l") if absf(la.x) >= absf(la.y) else ("chop" if la.y < 0.0 else "thrust")
+		else:
+			mv = player.last_pick
+	var off := {"slash_r": Vector2(46, 0), "slash_l": Vector2(-46, 0), "chop": Vector2(0, -46), "thrust": Vector2(0, 46)}
+	if not off.has(mv):
+		dir_arrow.visible = false
+		return
+	dir_arrow.position = Vector2(800, 450) + off[mv]
+	dir_arrow.rotation = (-off[mv]).angle()
+	dir_arrow.color = Color(1.0, 0.85, 0.4, 0.95) if player.attack_t >= 0.0 else Color(1, 1, 1, 0.4)
+
+
 func _update_cam(k: float) -> void:
-	if is_instance_valid(player):
+	var mounted: bool = is_instance_valid(player) and player.mounted
+	if spectating and spec != null and is_instance_valid(spec):
+		cam_target = cam_target.lerp(spec.position, k * 0.3)
+	elif is_instance_valid(player) and not player.dead:
 		cam_target = cam_target.lerp(player.position, k)
-	var t := cam_target + Vector3(0, 2.2 if (is_instance_valid(player) and player.mounted) else 1.7, 0)
-	var off := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)) * cam_dist
+	# 越肩视角：镜头略偏在右肩后方，人物不挡准星
+	var right := Vector3(cos(yaw), 0, -sin(yaw))
+	var dist := cam_dist + (1.6 if mounted else 0.0)
+	var t := cam_target + Vector3(0, 2.25 if mounted else 1.62, 0) + right * (0.55 if not mounted else 0.3)
+	var off := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)) * dist
 	var p := t + off
-	p.y = maxf(p.y, ground_y(p.x, p.z) + 0.4)
+	p.y = maxf(p.y, ground_y(p.x, p.z) + 0.35)
+	if shake > 0.0:
+		p += Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * shake * 0.25
 	cam.position = p
-	cam.look_at(t + Vector3(0, 0.3, 0))
+	cam.look_at(t + Vector3(0, 0.25, 0))
+	var drawing: bool = is_instance_valid(player) and player.is_ranged() and player.attack_t >= 0.0 and not player.hit_done
+	cam.fov = lerpf(cam.fov, 48.0 if drawing else 70.0, minf(1.0, k * 0.6))
 
 
 func _input(e: InputEvent) -> void:
@@ -1475,19 +1780,20 @@ func _input(e: InputEvent) -> void:
 		return
 	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		yaw -= e.relative.x * 0.004
-		pitch = clampf(pitch + e.relative.y * 0.003, -0.05, 1.15)
+		pitch = clampf(pitch + e.relative.y * 0.003, -0.45, 1.15)
+		look_acc += e.relative
 	elif e is InputEventMouseButton and e.pressed:
 		if e.button_index == MOUSE_BUTTON_WHEEL_UP:
-			cam_dist = maxf(3.5, cam_dist - 0.6)
+			cam_dist = maxf(2.6, cam_dist - 0.5)
 		elif e.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			cam_dist = minf(16.0, cam_dist + 0.6)
 	elif e is InputEventKey and e.pressed and not e.echo:
 		match e.physical_keycode:
 			KEY_ESCAPE:
 				_toggle_pause()
-			KEY_SPACE:
-				if is_instance_valid(player) and not get_tree().paused:
-					player.dodge()
+			KEY_TAB:
+				if spectating and not over:
+					_finish_numeric()
 			KEY_Q:
 				_cycle_weapon()
 			KEY_R:
@@ -1498,30 +1804,41 @@ func _input(e: InputEvent) -> void:
 				_set_order(1)
 			KEY_3:
 				_set_order(2)
+			KEY_4:
+				_select_group("all")
+			KEY_5:
+				_select_group("inf")
+			KEY_6:
+				_select_group("arc")
+			KEY_7:
+				_select_group("cav")
 	elif e is InputEventJoypadButton and e.pressed:
 		match e.button_index:
 			JOY_BUTTON_START:
-				_toggle_pause()
-			JOY_BUTTON_A, JOY_BUTTON_B:
-				if is_instance_valid(player) and not get_tree().paused:
-					player.dodge()
+				if spectating and not over:
+					_finish_numeric()
+				else:
+					_toggle_pause()
 			JOY_BUTTON_Y:
 				_cycle_weapon()
 			JOY_BUTTON_BACK:
 				_toggle_mount()
 			JOY_BUTTON_DPAD_UP:
 				_set_order(0)
-			JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT:
-				_set_order(1)
-			JOY_BUTTON_DPAD_DOWN:
-				_set_order(2)
+			JOY_BUTTON_DPAD_LEFT:      # 左右：换号令对象（全体 / 步卒 / 弓手 / 骑兵）
+				_select_group(ORDER_SELS[(ORDER_SELS.find(order_sel) + 3) % 4])
+			JOY_BUTTON_DPAD_RIGHT:
+				_select_group(ORDER_SELS[(ORDER_SELS.find(order_sel) + 1) % 4])
+			JOY_BUTTON_DPAD_DOWN:      # 下：跟随 ↔ 坚守
+				var cur_o: int = int(orders["inf" if order_sel == "all" else order_sel])
+				_set_order(2 if cur_o != 2 else 1)
 
 
 func _cycle_weapon() -> void:
 	if not is_instance_valid(player) or player.dead or player.attack_t >= 0.0 or get_tree().paused:
 		return
 	if wslots.size() < 2:
-		_msg(Lang.t("只带了一件兵器（可在行囊里装备副手）"))
+		_msg(Lang.t("只带了一件兵器（兵器栏有四格；弓要另带一格箭）"))
 		return
 	var id: String = wslots[(wslots.find(player.item_id) + 1) % wslots.size()]
 	player.set_item(id)
@@ -1560,12 +1877,33 @@ func _toggle_mount() -> void:
 		_msg(Lang.t("你没有带战马上阵"))
 
 
+func group_of(u) -> String:
+	return "cav" if u.mounted else ("arc" if u.is_ranged() else "inf")
+
+
+func order_for(u) -> int:
+	return int(orders[group_of(u)])
+
+
+# 对选中的兵种下令
 func _set_order(o: int) -> void:
-	squad_order = o
+	for g in orders:
+		if order_sel == "all" or order_sel == g:
+			orders[g] = o
 	if o == 2:
 		for u in units[pteam]:
-			if u.in_squad:
+			if u.in_squad and (order_sel == "all" or order_sel == group_of(u)):
 				u.hold_pos = u.position
+	_msg(Lang.t("%s：%s") % [_sel_name(order_sel), [Lang.t("冲锋"), Lang.t("跟随"), Lang.t("坚守")][o]])
+
+
+func _select_group(g: String) -> void:
+	order_sel = g
+	_msg(Lang.t("号令对象：%s") % _sel_name(g))
+
+
+func _sel_name(g: String) -> String:
+	return {"all": Lang.t("全体"), "inf": Lang.t("步卒"), "arc": Lang.t("弓手"), "cav": Lang.t("骑兵")}[g]
 
 
 func _toggle_pause() -> void:
@@ -1579,7 +1917,7 @@ func _toggle_pause() -> void:
 	else:
 		get_tree().paused = true
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		var help := Lang.t("键鼠：WASD 移动　鼠标 视角　左键 攻击　F/中键 重击　右键 格挡\nQ 换兵器　R 上马/下马　空格 闪避　Shift 疾跑　滚轮 远近　1/2/3 亲兵号令\n\n手柄：左摇杆 移动　右摇杆 视角　ZR/R 攻击　Y 重击　ZL/L 格挡\nX 换兵器　− 上马/下马　B/A 闪避　按下左摇杆 疾跑　十字键 亲兵号令　＋ 暂停\n\n招式：原地或前进连按 = 三连招（末招加成）\n出手时按 左/右 = 向该侧横斩　按 后 = 变招　疾跑中攻击 = 冲刺突刺\n重击可破盾防；弓会自动瞄向镜头正前方的敌人\n骑马时带着速度出手 = 冲锋（伤害+30%，击退更远）\n攻城：走到云梯脚下朝城墙走 = 登城；城头内侧有马道下到城里；城门可以砍破\n换兵器在主手、副手之间切换；亲手击破敌人有机会缴获兵器战马\n\n已连接手柄：") + Game.joy_names()
+		var help := Lang.t("手柄（Joy-Con）：左摇杆 移动　右摇杆 视角　ZR/R 攻击　ZL/L 格挡\nX 换兵器　− 上马/下马　按下左摇杆 疾跑　十字键 号令（上 冲锋　下 跟随/坚守　左右 换兵种）　＋ 暂停\n键鼠：WASD 移动　鼠标 视角　左键 攻击　右键 格挡\nQ 换兵器　R 上马/下马　Shift 疾跑　滚轮 远近　1/2/3 冲锋/跟随/坚守　4/5/6/7 全体/步卒/弓手/骑兵\n\n出招：按住攻击键 = 举起兵器蓄势，松开 = 劈出；蓄得久些力道更大\n四个方向：按下攻击键的一瞬，视角往哪边带，兵器就从哪边来——右 = 右斩　左 = 左斩　上 = 当头劈下　下 = 突刺\n（准星旁的小箭头就是下一击的方向；视角不动时看脚下推着的方向）\n一击只中一人。迎着对手冲上去的一击更重（速度加成），打在头上更重\n蓄势时按格挡 = 收招（虚晃一下）\n格挡：有盾举盾，没盾用兵器招架；对手兵器落下前一瞬才举挡 = 完美招架，对手被震开\n弓：准星所指即箭的去向，按住拉满再放\n骑马：带着速度能把步卒撞开；马也会挨打，马倒了人就落地；别往端平的长枪上撞\n你倒下后战斗不会停：部下接着打，Tab / ＋ 可交给余部了结\n攻城：走到云梯脚下朝城墙走 = 登城；城头内侧有马道下到城里；城门可以砍破\n\n已连接手柄：") + Game.joy_names()
 		pause_panel = _panel(Lang.t("暂　停"), Color.WHITE, help, [[Lang.t("继续"), _toggle_pause], [Lang.t("鸣金收兵") if b.leads else Lang.t("退出战阵"), _retreat], [Lang.t("回到主界面　（放弃此战）"), _quit_to_menu]])
 
 
@@ -1656,13 +1994,30 @@ func _build_hud() -> void:
 	hp_lbl = _lbl(Vector2(60, 806), Vector2(420, 30), 20)
 	order_lbl = _lbl(Vector2(60, 772), Vector2(700, 30), 18)
 	var hint := _lbl(Vector2(800, 838), Vector2(760, 30), 16, HORIZONTAL_ALIGNMENT_RIGHT)
-	hint.text = Lang.fix(Lang.t("左键 攻击　F 重击　右键 格挡　Q 换兵器　R 上下马　空格 闪避　M 配乐　Esc 暂停/说明"))
+	hint.text = Lang.fix(Lang.t("左键 按住蓄势·松开出手（出手前带一下鼠标定方向）　右键 格挡　Q 换兵器　R 上下马　Esc 暂停/说明"))
 	if not Input.get_connected_joypads().is_empty():
-		hint.text = Lang.fix(Lang.t("ZR 攻击　Y 重击　ZL 格挡　X 换兵器　− 上下马　B 闪避　＋ 暂停/说明"))
+		hint.text = Lang.fix(Lang.t("ZR 按住蓄势·松开出手（右摇杆定方向）　ZL 格挡　X 换兵器　− 上下马　＋ 暂停/说明"))
 	weapon_lbl = _lbl(Vector2(500, 838), Vector2(300, 30), 20)
+	feed_lbl = RichTextLabel.new()
+	feed_lbl.bbcode_enabled = true
+	feed_lbl.position = Vector2(60, 560)
+	feed_lbl.size = Vector2(420, 200)
+	feed_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	feed_lbl.scroll_active = false
+	feed_lbl.add_theme_font_size_override("normal_font_size", 18)
+	feed_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
+	feed_lbl.add_theme_constant_override("outline_size", 5)
+	hud.add_child(feed_lbl)
+	dir_arrow = Polygon2D.new()
+	dir_arrow.polygon = PackedVector2Array([Vector2(12, 0), Vector2(-8, -9), Vector2(-8, 9)])
+	dir_arrow.visible = false
+	hud.add_child(dir_arrow)
+	cross = _lbl(Vector2(780, 428), Vector2(40, 40), 26, HORIZONTAL_ALIGNMENT_CENTER)
+	cross.text = "+"
+	cross.visible = false
 	obj_lbl = _lbl(Vector2(300, 74), Vector2(1000, 30), 18, HORIZONTAL_ALIGNMENT_CENTER)
 	obj_lbl.add_theme_color_override("font_color", Color("#ffe9b0"))
-	var kind := (Lang.t("攻城") if pteam == 0 else Lang.t("守城")) if siege else Lang.t("剿匪")
+	var kind := (Lang.t("攻城") if pteam == 0 else Lang.t("守城")) if siege else (Lang.t("剿匪") if b.type == "bandit" else Lang.t("野战"))
 	if palace:
 		_msg(Lang.t("%s · %s之战") % [b.to, hall.name])
 	else:
@@ -1674,14 +2029,14 @@ func _build_hud() -> void:
 
 func _update_hud() -> void:
 	for t in 2:
-		bars[t].value = units[t].size()
-		var est := int(minf(troops[t], soldiers_alive(t) * scale_troops))
+		bars[t].value = units[t].size() + pool[t]
+		var est := int(minf(troops[t], soldiers_alive(t) + pool[t]))
 		if palace:
 			bar_lbls[t].text = Lang.fix(Lang.t("%s%s　%d 人") % [names[t], (Lang.t("禁卫") if hall.grand else Lang.t("亲卫")) if t == 1 else Lang.t("军"), units[t].size()])
 		elif b.type == "bandit":
-			bar_lbls[t].text = Lang.fix(Lang.t("%s　%d 人") % [names[t] if t == 1 else "山贼", units[t].size()])
+			bar_lbls[t].text = Lang.fix(Lang.t("%s　%d 人") % [names[t], units[t].size()])
 		else:
-			bar_lbls[t].text = Lang.fix(Lang.t("%s军　%d") % [names[t], est])
+			bar_lbls[t].text = Lang.fix(Lang.t("%s军　%d") % [str(names[t]).trim_suffix("军"), est])
 	kills_lbl.text = Lang.fix(Lang.t("斩获 %d") % kills)
 	if is_instance_valid(player):
 		hp_bar.max_value = player.max_hp
@@ -1691,7 +2046,7 @@ func _update_hud() -> void:
 		var mv_name := ""
 		if player.attack_t >= 0.0:
 			mv_name = "　" + str(FighterScript.MOVES[player.cur_move].cn)
-		weapon_lbl.text = Lang.fix("【%s】%s%s" % [Game.item_name(player.item_id), Lang.t("·骑") if player.mounted else "", mv_name])
+		weapon_lbl.text = Lang.fix("【%s】%s%s%s" % [Game.item_name(player.item_id), Lang.t("·骑") if player.mounted else "", (Lang.t("　箭 %d") % player.ammo) if player.is_ranged() else "", mv_name])
 	if siege and is_instance_valid(player):
 		var gate_s := Lang.t("城门已破") if gate_open else Lang.t("城门 %d%%") % int(maxf(0.0, gate_hp) / GATE_HP * 100.0)
 		var zs: String = zone_name(player.zone)
@@ -1700,7 +2055,8 @@ func _update_hud() -> void:
 		else:
 			obj_lbl.text = Lang.fix("【%s】%s　%s" % [zs, [Lang.t("城外迎敌；可从云梯或城门回城"), Lang.t("守住城头，把登城之敌砍下去"), Lang.t("巷战：守住府衙")][player.zone], gate_s])
 	if squad_n > 0:
-		order_lbl.text = Lang.fix(Lang.t("亲兵 %d 人：%s　　[1 冲锋　2 跟随　3 坚守]") % [squad_n, [Lang.t("冲锋"), Lang.t("跟随"), Lang.t("坚守")][squad_order]])
+		var on := [Lang.t("冲锋"), Lang.t("跟随"), Lang.t("坚守")]
+		order_lbl.text = Lang.fix(Lang.t("随军 %d 人　号令〔%s〕　步:%s 弓:%s 骑:%s") % [squad_n, _sel_name(order_sel), on[int(orders.inf)], on[int(orders.arc)], on[int(orders.cav)]])
 	else:
 		order_lbl.text = Lang.fix("")
 
