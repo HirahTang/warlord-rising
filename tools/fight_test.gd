@@ -53,16 +53,40 @@ func _process(d: float) -> bool:
 		check(pl._pick_player_move(0.0, 0.0) == "thrust", "视角往下带：突刺")
 		node.look_acc = Vector2.ZERO
 		check(pl._pick_player_move(0.0, -1.0) == "slash_l", "视角不动、脚下往左：左斩")
+		# 马有惯性：全速时掉头要兜圈子，起步要时间
+		var cav = null
+		for u in node.units[1 - node.pteam]:
+			if u.mounted and not u.is_general:
+				cav = u
+				break
+		if cav != null:
+			cav.set_physics_process(false)
+			cav.rotation.y = 0.0
+			cav.horse_v = 0.0
+			for _k in 30:
+				cav._horse_move(Vector3(0, 0, -cav.move_speed), 1.0 / 60.0)
+			check(cav.horse_v > 1.0 and cav.horse_v < cav.move_speed * 0.6, "马起步要时间：半秒后 %.1f / 全速 %.1f" % [cav.horse_v, cav.move_speed])
+			var v0: float = cav.horse_v
+			for _k in 30:
+				cav._horse_move(Vector3(0, 0, cav.move_speed), 1.0 / 60.0)      # 要去的地方在正后方
+			check(absf(wrapf(cav.rotation.y, -PI, PI)) < 1.4 and absf(wrapf(cav.rotation.y, -PI, PI)) > 0.4 and cav.horse_v > 0.5, "马掉头要兜圈子：半秒只转过 %d 度，没有原地转身" % int(rad_to_deg(absf(wrapf(cav.rotation.y, -PI, PI)))))
+			cav.set_physics_process(true)
 		pl.start_attack("slash_r")
+		pl.jump()
 		stage = 2
 		t = 0.0
 	elif stage == 2 and t > 0.6:
 		check(node.dir_arrow != null, "准星旁有出手方向的箭头")
+		node.player.jump()
+		for _k in 8:
+			node.player._physics_process(1.0 / 60.0)
+		check(node.player.jump_y > 0.3 and node.player.collision_layer == 0 and node.player.position.y > node.player.base_y + 0.3, "跃在半空：离地 %.2f 米，不被人挡" % node.player.jump_y)
 		root.get_texture().get_image().save_png("user://fight_a.png")
 		stage = 3
 		t = 0.0
 	elif stage == 3 and t > 14.0:
 		root.get_texture().get_image().save_png("user://fight_b.png")
+		check(node.player.dead or (node.player.jump_y <= 0.0 and node.player.collision_layer == 1), "跳起后落回地面，重新挡得住人（高度 %.2f）" % node.player.jump_y)
 		check(cav0 > 0, "开战时有 %d 骑；打了一阵还骑着马的 %d 骑" % [cav0, _mounted()])
 		# 主角倒下：战斗继续，镜头跟着部下
 		var pl = node.player

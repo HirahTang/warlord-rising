@@ -92,6 +92,11 @@ func _process(d: float) -> bool:
 		check(int(G.player.gold) > gd0 and not G.captives().has("文丑") and G.gens["文丑"].f == "袁绍", "索赎：" + rm)
 		G.player.cha = 200
 		var cm: String = G.act_cap_recruit("颜良")
+		for _k in 30:      # 劝降最多八成把握：没成就当过了一个月再谈
+			if not G.captives().has("颜良"):
+				break
+			G.gens["颜良"].erase("tried")
+			cm = G.act_cap_recruit("颜良")
 		check(not G.comp("颜良").is_empty() and not G.captives().has("颜良") and G.comps_fit().has("颜良"), "劝降：颜良成了同伴")
 		check(G.act_dismiss_comp("颜良") != "" and G.is_free_agent("颜良"), "辞退后他流落在野")
 		G.player.cha = 10

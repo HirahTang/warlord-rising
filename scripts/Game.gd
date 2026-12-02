@@ -331,7 +331,7 @@ func wounded_size() -> int:
 
 # 养伤：在城里、村里好得快一倍
 func _heal(days: float) -> void:
-	var k := 2.0 if player.get("in_city", false) else 1.0
+	var k := (2.0 if player.get("in_city", false) else 1.0) * (1.0 + sk("treat") * 0.2)
 	if player.started and int(player.hp) < 100:      # 你自己的体力：路上一天回 3 点，在城里、村里一天回 10 点
 		player["hp_acc"] = float(player.get("hp_acc", 0.0)) + days * (10.0 if player.get("in_city", false) else 3.0)
 		var whole := int(player.hp_acc)
@@ -347,7 +347,7 @@ func _heal(days: float) -> void:
 
 
 func squad_cap() -> int:
-	var n: int = int(player.get("lead", 10)) * 10      # 统率一点，多带十人
+	var n: int = int(player.get("lead", 10)) * 10 + sk("prestige") * 5      # 统率一点，多带十人；威望每级再多五人
 	if is_lord():
 		n += 100
 	elif is_gov():
@@ -1383,6 +1383,7 @@ func weekly_wage() -> int:
 		w += float(WAGE[level_of(int(e.xp))]) * (1.5 if str(e.k) == "cav" else 1.0)
 	for c in comps():
 		w += float(c.wage)
+	w *= 1.0 - sk("prestige") * 0.03
 	if player.f != "" and player.f != "player":
 		w *= 0.25      # 在别人麾下：军饷大半由主公出，你只贴补一小半
 	return int(ceil(w))
@@ -1420,7 +1421,7 @@ func morale_name() -> String:
 
 # 士气自己会往这个数靠：统率高的压得住，队伍越大越难带
 func morale_target() -> int:
-	return clampi(50 + int(player.get("lead", 10)) / 2 - squad_size() / 10 + mini(10, int(player.get("goods", {}).get("wine", 0)) * 2), 25, 90)
+	return clampi(50 + int(player.get("lead", 10)) / 2 + sk("prestige") * 4 - squad_size() / 10 + mini(10, int(player.get("goods", {}).get("wine", 0)) * 2), 25, 95)
 
 
 # 自己这边还剩几成人就溃散
@@ -1611,7 +1612,7 @@ func act_arena(n: int) -> String:
 
 func _apply_arena(b: Dictionary, r: Dictionary) -> void:
 	var c := str(b.to)
-	player.hp = clampi(int(float(r.hp_pct) * 100.0), 30, 100)
+	player.hp = clampi(int(float(r.hp_pct) * 100.0) + sk("aid") * 5, 30, 100)
 	player.kills = int(player.kills)      # 擂台上点到为止，不算斩获
 	if int(r.winner) == int(b.player_side):
 		cities[c]["arena_m"] = year * 12 + month
@@ -1998,7 +1999,7 @@ func assault_party(p: Dictionary) -> void:
 # ───────────── 货物买卖 ─────────────
 
 func cargo_cap() -> int:
-	return 8 + squad_size() + (10 if str(player.eq.get("horse", "")) != "" else 0)
+	return 8 + squad_size() + (10 if str(player.eq.get("horse", "")) != "" else 0) + sk("pack") * 6
 
 
 func cargo_used() -> int:
@@ -2120,10 +2121,10 @@ func act_siege(target: String) -> String:
 		return Lang.t("%s是盟友的城池。要打，须先在“外交”中毁约。") % target
 	if fit_size() < 5:
 		return Lang.t("你身边能上阵的只有 %d 人，攻不了城。先去招兵、养伤。") % fit_size()
-	var mine: Array = my_gens().filter(func(g): return is_follower(g)).slice(0, 3) if is_lord() else []
+	var mine: Array = followers(5)      # 随驾的将领各带部曲，合兵攻城
 	var b := {
 		"type": "siege", "att_f": player.f, "def_f": cities[target].f, "from": player.city, "to": target,
-		"att_troops": fit_size(), "def_troops": int(cities[target].troops),
+		"att_troops": fit_size() + host(mine), "def_troops": int(cities[target].troops), "allies": mine,
 		"att_gens": mine + comps_fit(), "def_gens": city_gens(target).slice(0, 3),
 		"att_vet": 0.0, "def_vet": vet(target),
 		"player_side": 0, "leads": true, "then_end": false, "own_army": true,
@@ -2132,7 +2133,7 @@ func act_siege(target: String) -> String:
 	if is_lord():
 		_rel_add(str(b.def_f), -30)
 	_border_cache.clear()
-	add_log(Lang.t("%s率 %d 人围攻%s。") % [player.name, squad_size(), target])
+	add_log(Lang.t("%s率 %d 人围攻%s。") % [player.name, int(b.att_troops), target])
 	changed.emit()
 	return ""
 
@@ -2219,11 +2220,11 @@ func army_arrive(p: Dictionary) -> void:
 func fight_party(p: Dictionary) -> void:
 	var my_gens_here: Array = []
 	if is_lord():
-		my_gens_here = my_gens().filter(func(g): return is_follower(g)).slice(0, 2)
+		my_gens_here = followers(3)
 	var near := World.nearest_city(World.player_pos())
 	pending_battle = {
 		"type": "bandit" if p.kind == "bandit" else "field", "att_f": str(p.name) if p.kind == "bandit" else str(p.f), "def_f": player.f,
-		"from": "", "to": near, "att_troops": int(p.men), "def_troops": fit_size(),
+		"from": "", "to": near, "att_troops": int(p.men), "def_troops": fit_size() + host(my_gens_here), "allies": my_gens_here,
 		"att_gens": p.gens.filter(func(g): return gens.has(g)), "def_gens": my_gens_here + comps_fit(),
 		"att_vet": float(p.get("vet", 0.0)), "def_vet": army_vet(),
 		"player_side": 1, "leads": true, "then_end": false, "party": int(p.id), "foe": World.label(p),
@@ -2255,7 +2256,7 @@ func _apply_field(b: Dictionary, r: Dictionary) -> void:
 	var g := (8 + int(r.kills) * 3 + int(b.att_troops) * (2 if bandit else 3)) if won else 0
 	player.merit = int(player.merit) + m
 	player.kills = int(player.kills) + int(r.kills)
-	player.hp = clampi(int(float(r.hp_pct) * 100.0), 10, 100)
+	player.hp = clampi(int(float(r.hp_pct) * 100.0) + sk("aid") * 5, 10, 100)
 	if won:
 		gain_lead(1)
 	last_captured = []
@@ -2557,6 +2558,13 @@ func finish_battle(r: Dictionary) -> void:
 		}
 		b = b.parent_b
 	last_result = r
+	if not b.get("allies", []).is_empty():      # 将领的部曲按全军的伤亡比例折损
+		var mine_tot := int(b.att_troops) if int(b.player_side) == 0 else int(b.def_troops)
+		var mine_left := int(r.att_left) if int(b.player_side) == 0 else int(r.def_left)
+		var keep := clampf(float(mine_left) / maxf(1.0, float(mine_tot)), 0.0, 1.0)
+		for ag in b.allies:
+			if gens.has(ag):
+				gens[ag]["men"] = int(gen_men(ag) * keep)
 	var foe_size := int(b.att_troops) if int(b.player_side) == 1 else int(b.def_troops)
 	gain_xp(int(r.kills) * 12 + int(r.get("gen_kills", 0)) * 60 + ((30 + foe_size / 2) if int(r.winner) == int(b.player_side) else 10))
 	apply_battle(b, r)
@@ -2617,7 +2625,7 @@ func _player_after_battle(b: Dictionary, r: Dictionary, att_won: bool) -> void:
 	player.merit = int(player.merit) + m
 	player.gold = int(player.gold) + g
 	player.kills = int(player.kills) + int(r.kills)
-	player.hp = clampi(int(float(r.hp_pct) * 100.0), 10, 100)
+	player.hp = clampi(int(float(r.hp_pct) * 100.0) + sk("aid") * 5, 10, 100)
 	var head := ""
 	if side == 0:
 		head = (Lang.t("攻克【%s】！") % b.to) if won else (Lang.t("进攻【%s】失利，全军退回%s。") % [b.to, b.from])
@@ -2972,6 +2980,40 @@ func gov_of(c: String) -> String:
 
 func is_gov_gen(g: String) -> bool:
 	return gens.has(g) and str(gens[g].get("gov", "")) != ""
+
+
+# ───── 将领的部曲：麾下每员将领自带一支兵，随驾时与你合兵一处 ─────
+
+# 带得了多少：统率越高越多
+func gen_cap(g: String) -> int:
+	return (30 + int(gens[g].lead)) if gens.has(g) else 0
+
+
+func gen_men(g: String) -> int:
+	if not gens.has(g):
+		return 0
+	return int(gens[g].get("men", gen_cap(g) / 2))
+
+
+func host(list: Array) -> int:
+	var n := 0
+	for g in list:
+		n += gen_men(g)
+	return n
+
+
+# 随驾的将领（至多 n 员），部曲多的排前头
+func followers(n: int) -> Array:
+	var l: Array = my_gens().filter(func(g): return is_follower(g)) if is_lord() else []
+	l.sort_custom(func(x, y): return gen_men(x) > gen_men(y))
+	return l.slice(0, n)
+
+
+# 每月：在自家城里的将领补员
+func _gens_muster() -> void:
+	for g in my_gens():
+		if cities.has(str(gens[g].city)) and cities[gens[g].city].f == "player":
+			gens[g]["men"] = mini(gen_cap(g), gen_men(g) + 8 + int(gens[g].lead) / 10)
 
 
 # 在你身边、愿意跟着你走的将领
@@ -3573,6 +3615,7 @@ func _month_tick() -> void:
 		if is_lord():
 			_court_month()
 			_free_gens_month()
+			_gens_muster()
 			_diplo_month()
 			_gov_campaigns()
 		elif is_gov():

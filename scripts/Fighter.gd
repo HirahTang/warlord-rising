@@ -103,7 +103,7 @@ var link_a := Vector3.ZERO
 var link_b := Vector3.ZERO
 var link_dur := 1.0
 var link_zone := 0
-var siege_role := randi() % 3     # 2 = 撞城门，其余登云梯
+var siege_role := randi() % 4     # 3 = 撞城门；城门破后 2、3 走城门，0、1 仍登云梯
 var siege_x := randf_range(-2.6, 2.6)
 var flee_t := 0.0
 var hoof_t := 0.0
@@ -123,6 +123,13 @@ var shot_cd := 1.0
 var hit_brk := false
 var charge_mult := 1.3
 var stuck_t := 0.0
+var horse_v := 0.0          # 马眼下的速度（沿马头方向；负 = 倒退）
+var ride_in := Vector2.ZERO # 骑马时的操纵：x 转向（右为正），y 快慢（前为正）
+var jump_y := 0.0           # 跃起的高度
+var jump_v := 0.0
+var jump_prev := false
+var yard := false          # 人在瓮城里（过了外门、还没过内门）
+var to_wall := false       # 守军后援：没事就上城头
 var side_t := 0.0
 var side_dir := Vector3.ZERO
 var holding := false      # 玩家按住攻击键：兵器举在蓄势的位置，松开才劈下去
@@ -145,6 +152,7 @@ func setup(p_battle, p_team: int, color: Color, p_kind: String, p_name := "", p_
 	team_color = color
 	horse_col = p_horse_col
 	motion_mode = CharacterBody3D.MOTION_MODE_FLOATING
+	collision_mask = 3
 	var cs := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = 0.5 if mounted else 0.36
@@ -183,7 +191,7 @@ func setup(p_battle, p_team: int, color: Color, p_kind: String, p_name := "", p_
 			var w := int(Game.player.war)
 			max_hp = 80.0 + w * 2.0 + Game.sk("iron") * 8.0
 			dmg = (10.0 + w * 0.3) * (1.0 + Game.sk("strike") * 0.06)
-			move_speed = 5.6
+			move_speed = 5.6 * (1.0 + Game.sk("athletics") * 0.03)
 			var body: Dictionary = Game.item(str(Game.player.eq.armor))
 			if not body.is_empty():
 				max_hp += float(body.hp)
@@ -247,6 +255,7 @@ func set_mounted(on: bool) -> bool:
 	if on == mounted or dead or attack_t >= 0.0 or link_t >= 0.0:
 		return false
 	mounted = on
+	horse_v = 0.0
 	model.queue_free()
 	var old_gear: Dictionary = model.gear
 	var old_ok: bool = model.shield_ok
@@ -348,6 +357,13 @@ func forward() -> Vector3:
 	return Vector3(-sin(rotation.y), 0, -cos(rotation.y))
 
 
+# 兵器、盾牌冲着哪边：步战就是身子的朝向；你骑在马上时是视角所指（人在鞍上能左右开弓，马头不必对着人）
+func aim_dir() -> Vector3:
+	if is_player and mounted and not Game.autopilot:
+		return Vector3(-sin(battle.yaw), 0, -cos(battle.yaw))
+	return forward()
+
+
 func _physics_process(delta: float) -> void:
 	if dead:
 		death_t += delta
@@ -419,20 +435,32 @@ func _physics_process(delta: float) -> void:
 				side_dir = Vector3(want, 0, 0) if absf(desired.z) > absf(desired.x) else Vector3(0, 0, 1.0 if randf() < 0.5 else -1.0)
 		else:
 			stuck_t = 0.0
+	if mounted:
+		desired = _horse_move(desired, delta)
 	kb = kb.move_toward(Vector3.ZERO, delta * 32.0)
 	velocity = desired + kb
 	velocity.y = 0
 	move_and_slide()
 	if zone != 1:
 		base_y = battle.ground_y(position.x, position.z)      # 脚下的地势
-	position.y = base_y
+	if jump_y > 0.0 or jump_v > 0.0:      # 跃在半空：不被人挡，落地再算
+		jump_v -= 15.0 * delta
+		jump_y += jump_v * delta
+		if jump_y <= 0.0:
+			jump_y = 0.0
+			jump_v = 0.0
+		var air := jump_y > 0.3
+		collision_layer = 0 if air else 1
+		collision_mask = 2 if air else 3
+	position.y = base_y + jump_y
 	if battle.siege:
 		position.x = clampf(position.x, -68, 68)
 		battle.constrain(self)
 	elif not fleeing:
 		position.x = clampf(position.x, -battle.x_lim, battle.x_lim)
 		position.z = clampf(position.z, battle.z_min, battle.z_max)
-	rotation.y = lerp_angle(rotation.y, face_yaw, minf(1.0, delta * 12.0))
+	if not mounted:
+		rotation.y = lerp_angle(rotation.y, face_yaw, minf(1.0, delta * 12.0))
 	if mounted:
 		bump_t -= delta
 		if bump_t <= 0.0 and desired.length() > move_speed * 0.6 and not fleeing:
@@ -449,6 +477,46 @@ func _physics_process(delta: float) -> void:
 	var lod := 1 if (is_player or d2 < 400.0) else (2 if d2 < 1600.0 else (3 if not battle.crowded else 5))
 	if lod == 1 or (Engine.get_physics_frames() + lod_id) % lod == 0:
 		model.animate(delta * lod, desired.length(), anim, attack_t / swing if attack_t >= 0.0 else 0.0, windup / swing, blocking)
+
+
+# 马不是人：起步、收缰都要时间，跑得越快越转不过弯；想掉头得兜个圈子。
+# 你骑马时：前后是催马、收缰（收到停住再按就是倒退），左右是拨转马头；兵器朝视角所指的方向挥，不必马头对着人。
+func _horse_move(want: Vector3, delta: float) -> Vector3:
+	var top := move_speed
+	var tgt := 0.0
+	var coast := false
+	var turn := 0.0      # -1..1，正 = 往左拨
+	var rv := get_real_velocity().length()
+	if absf(horse_v) > rv + 2.5:      # 撞上人墙、城墙：速度没了
+		horse_v = signf(horse_v) * (rv + 2.5)
+	if stagger_t > 0.0 or (battle.over and not fleeing):
+		tgt = 0.0
+	elif is_player and not Game.autopilot:
+		if sprinting:
+			top *= 1.35
+		turn = -ride_in.x
+		if ride_in.y > 0.05:
+			tgt = top * ride_in.y
+		elif ride_in.y < -0.05:
+			tgt = 0.0 if horse_v > 0.6 else top * 0.22 * ride_in.y      # 先收住，再倒退
+		else:
+			coast = true      # 松开缰绳：慢慢缓下来
+	else:
+		var sp := want.length()
+		var wyaw := face_yaw
+		if sp > 0.3:
+			wyaw = atan2(-want.x, -want.z)
+		var diff := wrapf(wyaw - rotation.y, -PI, PI)
+		turn = clampf(diff * 3.0, -1.0, 1.0)
+		tgt = sp * clampf(cos(diff), 0.3, 1.0)
+		if sp > 0.3 and absf(diff) > 1.6:
+			tgt = maxf(tgt, sp * 0.45)      # 要去的地方在身后：带着速度兜回去
+	var frac := clampf(absf(horse_v) / maxf(top, 0.1), 0.0, 1.0)
+	rotation.y += turn * lerpf(2.4, 1.05, frac) * delta      # 慢时灵活，全速时一秒只转得过六十度
+	var speeding: bool = absf(horse_v) < 0.1 or (absf(tgt) > absf(horse_v) and signf(tgt) == signf(horse_v))
+	horse_v = move_toward(horse_v, tgt, (1.8 if coast else (4.5 if speeding else 9.0)) * delta)
+	face_yaw = rotation.y
+	return forward() * horse_v
 
 
 # 战马带着速度撞进人堆：撞得人踉跄后退；撞上端平的长枪，吃亏的是马
@@ -507,7 +575,7 @@ func _ai(delta: float) -> Vector3:
 		face(d)
 		blocking = false
 		flee_t += delta
-		if absf(position.z) > 85.0 or ((battle.siege or battle.palace) and flee_t > 3.0):   # 逃出战场：隐藏但仍算幸存
+		if absf(position.z) > battle.z_max + 16.0 or ((battle.siege or battle.palace) and flee_t > 3.0):   # 逃出战场：隐藏但仍算幸存
 			visible = false
 			set_physics_process(false)
 		return d * move_speed * 1.35
@@ -545,7 +613,7 @@ func _ai(delta: float) -> Vector3:
 	to.y = 0
 	face(to)
 	var mv_to := to      # 实际迈步的方向：隔着护城河时先奔桥
-	if battle.moat and zone == 0 and not is_ranged():
+	if (battle.moat and zone == 0 and not is_ranged()) or (battle.siege and zone == 2):
 		mv_to = battle.moat_route(position, target.position) - position
 		mv_to.y = 0
 	if is_ranged():
@@ -553,7 +621,7 @@ func _ai(delta: float) -> Vector3:
 			if cd <= 0.0 and attack_t < 0.0:
 				start_attack("shoot")
 			return Vector3.ZERO
-		return to.normalized() * move_speed
+		return mv_to.normalized() * move_speed
 	# 刀盾兵见对手起手，有几分机会举盾
 	if td < 4.5 and block_cd <= 0.0 and attack_t < 0.0 and stagger_t <= 0.0 \
 			and target.attack_t >= 0.0 and not target.hit_done:
@@ -603,11 +671,33 @@ func _goto(p: Vector3, sp := 1.0) -> Vector3:
 	return d.normalized() * move_speed * sp
 
 
+# 进城门：城外先奔门前（认桥），进了门洞就照直走
+func _gate_in(sp := 1.0) -> Vector3:
+	if position.z > -44.4:
+		return _goto(Vector3(siege_x, 0, -45.2), sp)
+	return _goto_raw(battle.gate_path(position, siege_x, true), sp)
+
+
+func jump() -> void:
+	jump_v = 6.4 if mounted else 5.6
+	Sfx.play_at("step", position, -4.0)
+
+
+func _goto_raw(p: Vector3, sp := 1.0) -> Vector3:      # 不绕路，直奔那一点
+	var d := p - position
+	d.y = 0
+	if d.length() < 0.5:
+		return Vector3.ZERO
+	face(d)
+	return d.normalized() * move_speed * sp
+
+
 # 眼前没有够得着的敌人时，按所在区域推进
 func _siege_move() -> Vector3:
 	var bt = battle
 	if zone == 1:
-		if team == 0 or (bt.enemy_in_zone(team, 2) and not bt.enemy_in_zone(team, 0)):
+		# 守军：敌人进了城、城头已无敌，且城外没人了或城门已破——下城打巷战
+		if team == 0 or (bt.enemy_in_zone(team, 2) and not bt.enemy_in_zone(team, 1) and (bt.breached() or not bt.enemy_in_zone(team, 0))):
 			var st = bt.nearest_link(self, "stairs")
 			if position.distance_to(st.a) < 1.2:
 				start_link(st.a, st.b, float(st.t), 2)
@@ -617,21 +707,42 @@ func _siege_move() -> Vector3:
 	if zone == 2:
 		if team == 0:
 			return _goto(Vector3(siege_x * 2.0, 0, -106.0))
-		if bt.gate_open and bt.enemy_in_zone(team, 0) and not bt.enemy_in_zone(team, 2) and not bt.enemy_in_zone(team, 1):
-			return _goto(Vector3(0, 0, -44.0))
+		if bt.breached() and bt.enemy_in_zone(team, 0) and not bt.enemy_in_zone(team, 2) and not bt.enemy_in_zone(team, 1):
+			return _goto_raw(bt.gate_path(position, siege_x, false))
+		# 城门关着出不去：后援顺马道上城头，别在街上干站着
+		if to_wall and not mounted and not bt.gate_open and bt.wall_men < 46 and bt.enemy_in_zone(team, 0) and not bt.enemy_in_zone(team, 2):
+			var up = bt.nearest_link(self, "stairs", false, true)
+			if position.distance_to(up.b) < 1.3:
+				to_wall = false
+				start_link(up.b, up.a, float(up.t), 1)
+				return Vector3.ZERO
+			return _goto(up.b)
 		return Vector3.ZERO
 	# 城外
-	if bt.gate_open and (team == 0 or not bt.enemy_in_zone(team, 0)):
-		return _goto(Vector3(0, 0, -58.0), 1.15)
+	if team == 1 and bt.breached() and not bt.enemy_in_zone(team, 0):
+		return _gate_in(1.15)
 	if team == 0:
-		if mounted or siege_role == 2:
-			var gp := Vector3(siege_x, 0, -45.7)
+		# 两道门都破了：骑兵和一半步兵走城门；门洞里挤满了人，后面的步兵就改走云梯
+		if bt.breached() and (mounted or (siege_role >= 2 and not (bt.jam[0] and not yard and position.z > -43.0))):
+			return _gate_in(1.15)
+		if (mounted or siege_role == 3) and not bt.breached():
+			# 撞门的一队：外门破了就进瓮城撞内门
+			var gp := Vector3(siege_x, 0, -45.7) if not bt.gate_open else Vector3(siege_x, 0, bt.YARD_Z + 1.3)
 			if position.distance_to(gp) < 1.3:
 				face(Vector3(0, 0, -1))
 				if cd <= 0.0 and attack_t < 0.0:
 					start_attack("")
 				return Vector3.ZERO
-			return _goto(gp)
+			if bt.gate_open and (bt.jam[0] and not yard and not mounted and position.z > -43.0):
+				pass      # 瓮城里已经挤满了：这一拨先去登城
+			elif bt.gate_open:
+				return _gate_in() if position.z > -46.0 or absf(position.x - siege_x) > 0.9 else _goto_raw(gp)
+			else:
+				return _goto(gp)
+		if yard:      # 困在瓮城里的步兵：帮着撞内门
+			return _goto_raw(Vector3(siege_x, 0, bt.YARD_Z + 1.3)) if not bt.gate2_open else _gate_in()
+		if mounted:
+			return Vector3.ZERO
 		var ld = bt.ladder_for(self)
 		if position.distance_to(ld.a) < 1.3:
 			bt.raise_ladder(ld)
@@ -665,6 +776,8 @@ func _player_input() -> Vector3:
 		mv -= r
 	var js: Vector2 = Game.joy_stick(0)
 	mv += r * js.x - f * js.y
+	ride_in = Vector2(clampf(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)) + js.x, -1.0, 1.0),
+		clampf(float(Input.is_physical_key_pressed(KEY_W)) - float(Input.is_physical_key_pressed(KEY_S)) - js.y, -1.0, 1.0))
 	var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 	var want_block := (captured and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) \
 		or Game.joy_trigger(JOY_AXIS_TRIGGER_LEFT) or Game.joy_btn([JOY_BUTTON_LEFT_SHOULDER])
@@ -678,6 +791,10 @@ func _player_input() -> Vector3:
 	if not want_attack:
 		holding = false
 	sprinting = Input.is_physical_key_pressed(KEY_SHIFT) or Game.joy_btn([JOY_BUTTON_LEFT_STICK])
+	var want_jump := Input.is_physical_key_pressed(KEY_SPACE) or Game.joy_btn([JOY_BUTTON_A])
+	if want_jump and not jump_prev and jump_y <= 0.0 and stagger_t <= 0.0:
+		jump()
+	jump_prev = want_jump
 	var sp := move_speed
 	if sprinting:
 		sp *= 1.35
@@ -748,6 +865,8 @@ func start_attack(move_name: String) -> void:
 	var tm: float = float(wp.speed) * (1.0 if is_player else (1.5 if is_general else 1.8)) * atk_time
 	if is_player and item_id != "":
 		tm = 100.0 / w_spd * atk_time      # 玩家的出手快慢看手里这件兵器
+	if is_player:
+		tm /= 1.0 + Game.sk("master") * 0.02
 	windup = float(move.w) * tm
 	swing = float(move.s) * tm
 	attack_t = 0.0
@@ -787,12 +906,16 @@ func _do_hit() -> void:
 		holding = false
 	var brk: bool = move.has("brk") or hit_brk
 	# 攻方在城门前出手：砍门
-	if battle.siege and team == 0 and zone == 0 and not battle.gate_open and absf(position.x) < 5.0 and position.z < -43.0 and forward().z < -0.3:
-		battle.hit_gate(power)
+	if battle.siege and team == 0 and zone == 0 and absf(position.x) < 5.0 and forward().z < -0.3:
+		var gpw: float = power * (1.0 + Game.sk("engineer") * 0.1) if team == battle.pteam else power
+		if not battle.gate_open and position.z < -43.0 and position.z > -47.5:
+			battle.hit_gate(gpw)
+		elif battle.gate_open and not battle.gate2_open and position.z < battle.YARD_Z + 3.5:
+			battle.hit_gate(gpw, true)
 	if move.has("shot"):
 		_shoot(power, brk)
 		return
-	var fwd := forward()
+	var fwd := aim_dir()
 	var r: float = reach + float(move.r) + 0.4
 	var kbf: float = float(move.kb)
 	# 一击只中一人：先看盯着的那个，够不着再找兵器扫得到的最近一个
@@ -856,7 +979,7 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 	var dir := to.normalized() if to.length() > 0.01 else Vector3.FORWARD
 	var blocked := false
 	var parried := false
-	if blocking and forward().dot(dir) > 0.2:
+	if blocking and aim_dir().dot(dir) > 0.2:
 		if brk and not block_firm:
 			block_t = 0.0
 			blocking = false
@@ -864,6 +987,8 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 		else:
 			blocked = true
 			amount *= (shield_blk if (is_player and model.has_shield) else float(wp.block)) * block_mult
+			if is_player:
+				amount *= 1.0 - Game.sk("shield") * 0.08
 			kbf *= 0.3
 			if is_player and block_age < 0.28 and from != null and is_instance_valid(from) and not from.is_ranged() \
 					and from.position.distance_to(position) < 5.0:

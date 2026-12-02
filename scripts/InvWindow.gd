@@ -683,6 +683,7 @@ func _build_squad() -> void:
 			return stacks[a2].lv > stacks[b2].lv
 		return str(a2) < str(b2))
 	var vb := _rows(Vector2(0, 38), Vector2(1340, 500))
+	_row(vb, Lang.t("行军速度 %s（平地上 %s）：人越多越慢，骑兵多则快，驮货、押俘虏拖脚程，山地、密林、水路慢；“行军”技能每级 +3%%") % [World.speed_text(World.player_speed()), World.speed_text(World.player_speed(false))], 1200, Color("#ffd98a"))
 	_row(vb, Lang.t("士气 %d（%s，会往 %d 靠）　每七天军饷 %d 金　粮食 %d 份，够吃 %d 天（六十人一天一份）") % [Game.morale(), Game.morale_name(), Game.morale_target(), Game.weekly_wage(), Game.grain(), mini(999, Game.food_days())], 1200, Color("#ffd98a"))
 	for cd in Game.comps():
 		var cn := str(cd.name)

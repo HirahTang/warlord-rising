@@ -789,9 +789,11 @@ func _sync_parties(delta: float) -> void:
 			_place(d, ll, delta)
 			var hostile: bool = World.hostile(p)
 			d.ring.visible = hostile
-			if d.men != int(p.men):
+			var stx: String = World.speed_text(World.party_speed(p))
+			if d.men != int(p.men) or d.get("spd", "") != stx:
 				d.men = int(p.men)
-				d.label.text = Lang.fix("%s %d" % [World.label(p), int(p.men)])
+				d["spd"] = stx
+				d.label.text = Lang.fix(Lang.t("%s %d　速 %s") % [World.label(p), int(p.men), stx])
 				d.label.modulate = Color("#ff9a8a") if hostile else Color("#f4ecd8")
 	for id in party_nodes.keys():
 		if not seen.has(id):
@@ -815,9 +817,11 @@ func _sync_parties(delta: float) -> void:
 		me.n.visible = show_me
 		if show_me:
 			_place(me, ppos, delta, 1 if marching else 0)
-			if me.men != Game.party_men():
+			var mst: String = World.speed_text(World.player_speed())
+			if me.men != Game.party_men() or me.get("spd", "") != mst:
 				me.men = Game.party_men()
-				me.label.text = Lang.fix("%s %d" % [str(Game.player.name), Game.party_men()])
+				me["spd"] = mst
+				me.label.text = Lang.fix(Lang.t("%s %d　速 %s") % [str(Game.player.name), Game.party_men(), mst])
 	elif not me.is_empty():
 		me.n.visible = false
 	var in_c: bool = started and Game.player.get("in_city", false) and city_nodes.has(str(Game.player.city))
@@ -883,7 +887,7 @@ func _pick(at: Vector2) -> void:
 		var bd := reach
 		for p in World.parties:
 			var d0 := Vector2((float(p.lon) - ll.x), (float(p.lat) - ll.y) * LAT_K).length()
-			if d0 < bd and party_nodes.has(int(p.id)):
+			if d0 < bd and party_nodes.has(int(p.id)) and p.kind != "escort":
 				bd = d0
 				bp = int(p.id)
 		if bp >= 0:

@@ -141,7 +141,7 @@ func nearest_friendly(pt: Vector2, max_d: float):
 	var best = null
 	var best_d := max_d
 	for p in parties:
-		if hostile(p):
+		if hostile(p) or p.kind == "escort":      # 随驾的队伍不算“可搭话的路人”
 			continue
 		var d := pos_of(p).distance_to(pt)
 		if d < best_d:
@@ -197,13 +197,82 @@ func add(kind: String, f: String, name: String, at: Vector2, men: int, extra := 
 
 # ───────────── 玩家行军 ─────────────
 
-func player_speed() -> float:
-	var sp := 0.62
-	if str(Game.player.eq.get("horse", "")) != "":
-		sp *= 1.18
-	if Game.has_army():
-		sp *= 0.78
+# ───────────── 行军速度：人数、兵种、地形、主将 ─────────────
+const BASE_SPEED := 0.56      # 度 / 天
+
+# 脚下这块地走得快不快：水路、山地、密林都慢
+func terrain_mult(at: Vector2) -> float:
+	if is_sea(at):
+		return 0.6
+	var h := elevation(at.x, at.y)
+	var m := 1.0
+	if h > 0.9:
+		m = 0.6
+	elif h > 0.45:
+		m = 0.8
+	if forest(at.x, at.y) > 0.45:
+		m *= 0.85
+	return m
+
+
+func forest(lon: float, lat: float) -> float:
+	if hw == 0:
+		return 0.0
+	var x := clampi(int((lon - H_LON0) * HPX), 0, hw - 1)
+	var y := clampi(int((H_LAT1 - lat) * HPX), 0, hh - 1)
+	return hd[(y * hw + x) * 4 + 2] / 255.0
+
+
+# 人越多走得越慢
+func size_mult(men: int) -> float:
+	return clampf(1.12 - sqrt(float(maxi(1, men))) * 0.022, 0.65, 1.1)
+
+
+# 一支队伍的行军速度（度 / 天）；terrain = false 时不算脚下的地形（给人看“平地上的脚程”）
+func party_speed(p: Dictionary, terrain := true) -> float:
+	var sp := BASE_SPEED * size_mult(int(p.men))
+	match str(p.kind):
+		"caravan":
+			sp *= 0.82      # 驮着货
+		"army":
+			sp *= 0.92 * 1.045      # 辎重拖累；约一成五是骑兵
+		"bandit":
+			sp *= 1.0
+		_:
+			sp *= 1.04
+	if p.get("mounted", false):
+		sp *= 1.15      # 一队轻骑
+	var gl: Array = p.get("gens", [])
+	if not gl.is_empty() and Game.gens.has(gl[0]):      # 主将的统率
+		sp *= 1.0 + (int(Game.gens[gl[0]].lead) - 50) * 0.003
+	if terrain:
+		sp *= terrain_mult(pos_of(p))
 	return sp
+
+
+func player_speed(terrain := true) -> float:
+	var n: int = Game.party_all()
+	var sp := BASE_SPEED * 1.1 * size_mult(n)
+	# 兵种：骑马的占几成（你自己有马也算一个）
+	var riders := 1 if str(Game.player.eq.get("horse", "")) != "" else 0
+	for e in Game.player.squad:
+		if str(e.k) == "cav":
+			riders += 1
+	sp *= 1.0 + 0.3 * riders / float(maxi(1, n))
+	# 驮的货、押的俘虏都拖脚程
+	sp *= 1.0 - 0.12 * clampf(Game.cargo_used() / float(maxi(1, Game.cargo_cap())), 0.0, 1.0)
+	sp *= 1.0 - 0.1 * clampf(Game.prisoners_n() / float(maxi(1, Game.prisoner_cap())), 0.0, 1.0)
+	sp *= 1.0 + Game.sk("path") * 0.03      # 行军技能
+	if Game.morale() < 25:
+		sp *= 0.9
+	if terrain:
+		sp *= terrain_mult(player_pos())
+	return sp
+
+
+# 给人看的速度数字
+func speed_text(v: float) -> String:
+	return "%.1f" % (v * 10.0)
 
 
 # 朝 dir（屏幕方向：x 向东，y 向南）走 days 天；返回是否真的挪了地方
@@ -213,8 +282,6 @@ func move_player(dir: Vector2, days: float) -> bool:
 	var from := player_pos()
 	var d := dir.normalized()
 	var step := Vector2(d.x, -d.y / 1.18) * player_speed() * days
-	if is_sea(from):
-		step *= 0.6      # 走水路慢些
 	var to := from + step
 	to.x = clampf(to.x, -16.5, 139.5)
 	to.y = clampf(to.y, 8.5, 57.5)
@@ -230,8 +297,9 @@ func step(st: float) -> void:
 	var ppos := player_pos()
 	var outside: bool = live and not Game.player.get("in_city", false)
 	var pstr := float(Game.party_men()) * (1.0 + 0.06 * Game.army_vet())
+	_sync_escorts(ppos, outside, st)
 	for p in parties.duplicate():
-		if not parties.has(p):
+		if not parties.has(p) or p.kind == "escort":
 			continue
 		p.cool = maxf(0.0, float(p.cool) - st)
 		if p.kind == "army":
@@ -250,12 +318,51 @@ func step(st: float) -> void:
 			_populate(ppos)
 
 
+# 随驾将领各带部曲，自己走自己的路，只是朝着你去：按自己的脚程跟，落远了就赶，到了近旁就歇着。
+# 你进城、进村时他们在外头等。不能搭话、不能点选，免得挡着你进村进城。
+func _sync_escorts(ppos: Vector2, _outside: bool, st: float) -> void:
+	var want: Array = Game.followers(5) if Game.player.started else []
+	for p in parties.duplicate():
+		if p.kind == "escort" and not want.has(str(p.name)):
+			remove(p)
+	for g in want:
+		var p = null
+		for q in parties:
+			if q.kind == "escort" and str(q.name) == str(g):
+				p = q
+				break
+		if p == null:
+			var a0 := rng.randf() * TAU
+			p = add("escort", "player", str(g), ppos + Vector2(cos(a0), sin(a0)) * 0.3, Game.gen_men(str(g)), {"gens": [g], "moving": false})
+		p.men = Game.gen_men(str(g))
+		p.think = float(p.think) - st
+		if float(p.think) <= 0.0:      # 隔一阵换个落脚处：有的靠前，有的落后，不排队形
+			p.think = rng.randf_range(1.5, 4.0)
+			var a := rng.randf() * TAU
+			var r := rng.randf_range(0.16, 0.42)
+			p["ox"] = cos(a) * r
+			p["oy"] = sin(a) * r
+		var slot := ppos + Vector2(float(p.get("ox", 0.2)), float(p.get("oy", 0.2)))
+		var d := pos_of(p).distance_to(slot)
+		if d > 5.0:      # 你坐船、换了地方：他们随后赶到
+			p.lon = slot.x
+			p.lat = slot.y
+			continue
+		if d > 0.3:
+			p["moving"] = true
+		elif d < 0.06:
+			p["moving"] = false
+		if p.get("moving", false):
+			_toward(p, slot, 1.25 if d > 0.9 else 1.0, st, false)
+
+
 func _toward(p: Dictionary, t: Vector2, sp: float, st: float, land_only := true) -> bool:
 	var at := pos_of(p)
 	var d := t - at
 	var dist := d.length()
 	if dist < 0.02:
 		return true
+	sp *= party_speed(p)      # sp 是个倍数：追、逃时略快
 	var mv := d / dist * minf(dist, sp * st)
 	var nxt := at + mv
 	if land_only and is_sea(nxt) and not is_sea(at):
@@ -270,7 +377,7 @@ func _march(p: Dictionary, st: float) -> void:
 	if not Game.cities.has(to):
 		remove(p)
 		return
-	if _toward(p, city_pos(to), 0.45, st, false) and pos_of(p).distance_to(city_pos(to)) < 0.12:
+	if _toward(p, city_pos(to), 1.0, st, false) and pos_of(p).distance_to(city_pos(to)) < 0.12:
 		remove(p)
 		Game.army_arrive(p)
 
@@ -286,9 +393,9 @@ func _trade_run(p: Dictionary, st: float, ppos: Vector2, outside: bool, pstr: fl
 		return      # 你走到跟前了：停下等你搭话
 	if outside and hostile(p) and at.distance_to(ppos) < SIGHT and strength(p) < pstr * 0.9:
 		var away := (at - ppos).normalized()
-		_toward(p, at + away * 1.5, 0.5, st)
+		_toward(p, at + away * 1.5, 1.08, st)
 		return
-	if _toward(p, city_pos(to), 0.42, st, false) and pos_of(p).distance_to(city_pos(to)) < 0.15:
+	if _toward(p, city_pos(to), 1.0, st, false) and pos_of(p).distance_to(city_pos(to)) < 0.15:
 		# 到了：歇一歇，再去下一处
 		var nxt: Array = Game.adj[to].filter(func(n): return n != str(p.home))
 		if nxt.is_empty() or rng.randf() < 0.3:
@@ -308,9 +415,7 @@ func _roam(p: Dictionary, st: float, ppos: Vector2, outside: bool, pstr: float) 
 	var at := pos_of(p)
 	if outside and not hostile(p) and at.distance_to(ppos) < 0.4:
 		return      # 你走到跟前了：停下等你搭话
-	var sp := 0.5 if p.kind == "bandit" else 0.54
-	if p.mounted:
-		sp += 0.1
+	var sp := 1.0
 	p.think = float(p.think) - st
 	var chasing := false
 	if outside and float(p.cool) <= 0.0 and hostile(p) and at.distance_to(ppos) < SIGHT:

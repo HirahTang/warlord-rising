@@ -622,12 +622,12 @@ func _build_court() -> void:
 		var skipped: int = mine.size() - needy.size()
 		_btn(Lang.t("赏全体（%d 人 · %d 金%s）") % [needy.size(), needy.size() * 50, Lang.t(" · %d 人已满") % skipped if skipped > 0 else ""],
 			func(): _gift_many(needy), not needy.is_empty() and gold >= needy.size() * 50)
-	_trow([[Lang.t("姓名"), 130], [Lang.t("武"), 44], [Lang.t("统"), 44], [Lang.t("性格"), 80], [Lang.t("忠诚"), 60], [Lang.t("所在 / 职分"), 200]])
+	_trow([[Lang.t("姓名"), 130], [Lang.t("武"), 44], [Lang.t("统"), 44], [Lang.t("部曲"), 64], [Lang.t("性格"), 80], [Lang.t("忠诚"), 60], [Lang.t("所在 / 职分"), 190]])
 	for g in mine:
 		var loy := int(Game.gens[g].get("loy", 50))
 		var where := ("★" + str(Game.gens[g].gov) + (Lang.t("·进取") if Game.gens[g].get("agg", false) else "")) if Game.is_gov_gen(g) else (Lang.t("随驾") if Game.is_follower(g) else str(Game.gens[g].city))
 		var lc := Color("#ff8a7a") if loy < 30 else (Color("#ffe08a") if loy < 50 else Color("#b8e6a0"))
-		var rb := _trow([[g, 130], [str(int(Game.gens[g].war)), 44], [str(int(Game.gens[g].lead)), 44], [Game.trait_name(g), 80], [str(loy), 60, lc], [where, 200]], _pick_gen.bind(g), g == sel_gen)
+		var rb := _trow([[g, 130], [str(int(Game.gens[g].war)), 44], [str(int(Game.gens[g].lead)), 44], [str(Game.gen_men(g)), 64], [Game.trait_name(g), 80], [str(loy), 60, lc], [where, 190]], _pick_gen.bind(g), g == sel_gen)
 		if g == sel_gen:
 			focus_btn = rb
 	for g in caps + free:
@@ -1109,7 +1109,7 @@ func _build_city() -> void:
 		if not in_f:
 			_btn(Lang.t("在此投军（%s军）") % Game.fname(ci.f), func(): _do(Game.enlist(c)))
 		elif not Game.allied(str(ci.f)):
-			_btn(Lang.t("出城攻打此城！　（带随军 %d 人）") % Game.squad_size(), func():
+			_btn(Lang.t("出城攻打此城！　（带随军 %d 人）") % (Game.squad_size() + Game.host(Game.followers(5))), func():
 				Game.leave_city()
 				_do(Game.act_siege(c)))
 	if in_f and not lord:
@@ -1464,8 +1464,10 @@ func _gate(c: String) -> void:
 		refresh()
 	else:
 		var ci: Dictionary = Game.cities[c]
+		var fl: Array = Game.followers(5)
+		var host_s := "" if fl.is_empty() else Lang.t("\n随驾将领 %d 员（%s），带部曲 %d 人，与你合兵 %d。") % [fl.size(), _names(fl), Game.host(fl), Game.fit_size() + Game.host(fl)]
 		_show_msg(Lang.t("【兵临城下】\n\n【%s】　%s军　守军 %d（%s）\n将领：%s\n\n你的随军 %d 人。场上的人数按两军兵力的比例分，其余在后队分批增援。") % [c, Game.fname(ci.f), int(ci.troops), Game.vet_name(Game.vet(c)), _names(Game.city_gens(c).slice(0, 3)),
-			Game.squad_size()], Lang.t("攻城！"), func(): _do(Game.act_siege(c)), Lang.t("暂且退下"), func(): pass)
+			Game.squad_size()] + host_s, Lang.t("攻城！"), func(): _do(Game.act_siege(c)), Lang.t("暂且退下"), func(): pass)
 
 
 func _on_city(c: String) -> void:

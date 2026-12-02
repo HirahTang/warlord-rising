@@ -240,13 +240,39 @@ func _court() -> void:
 	check(not cg[0].has(mg[0]) and cg[0].has(mg[1]) and cg[0].has(mg[2]), "出征：太守留守，忠心之将随征 %s，推托 %s" % [str(cg[0]), str(cg[1])])
 	G.gens[mg[3]]["loy"] = 80
 	if G.cities["洛阳"].f != "player":
+		var WW = root.get_node("World")
+		G.player.in_city = false
+		WW._sync_escorts(WW.player_pos(), true, 0.1)
+		var esc: Array = WW.parties.filter(func(q): return q.kind == "escort")
+		check(esc.size() == G.followers(5).size() and esc.size() >= 2 and int(esc[0].men) == G.gen_men(str(esc[0].name)) and not WW.hostile(esc[0]), "随驾将领各带部曲出现在地图上（%d 队）" % esc.size())
+		check(WW.nearest_friendly(WW.player_pos(), 5.0) == null or WW.nearest_friendly(WW.player_pos(), 5.0).kind != "escort", "随驾的队伍不拦着你搭话（进村进城不受打扰）")
+		var e0 = esc[0]
+		e0.lon = float(e0.lon) + 2.0      # 落在后头两度
+		var d0: float = WW.pos_of(e0).distance_to(WW.player_pos())
+		for _k in 20:
+			WW._sync_escorts(WW.player_pos(), true, 0.1)
+		var d1: float = WW.pos_of(e0).distance_to(WW.player_pos())
+		check(d1 < d0 - 0.5 and d1 > 0.3, "落后的将领按自己的脚程赶上来，不是瞬间归位（%.2f → %.2f 度）" % [d0, d1])
+		for _k in 200:
+			WW._sync_escorts(WW.player_pos(), true, 0.1)
+		check(WW.pos_of(e0).distance_to(WW.player_pos()) < 0.6, "赶到你近旁就歇下")
+		G.player.in_city = true
+		WW._sync_escorts(WW.player_pos(), false, 0.1)
+		check(WW.parties.filter(func(q): return q.kind == "escort").size() == esc.size(), "你进城后，他们在城外等着")
 		G.cities["陈留"].troops = 60000
 		G.player.hp = 100
 		G.player.in_city = true
 		check(G.act_siege("洛阳") == "" and not G.pending_battle.att_gens.has(mg[0]) and G.pending_battle.att_gens.size() >= 2, "亲征的将领名单来自随驾者 %s" % str(G.pending_battle.att_gens))
 		var went: Array = G.pending_battle.att_gens.duplicate()
-		var rr: Dictionary = {"winner": 0, "att_left": 30000, "def_left": 0, "kills": 1, "gen_kills": 0, "hp_pct": 1.0, "player_down": false}
+		var al: Array = G.pending_battle.allies
+		var host0: int = G.host(al)
+		check(host0 > 0 and int(G.pending_battle.att_troops) == G.fit_size() + host0, "随驾将领带部曲合兵攻城（%d 员，部曲 %d，合兵 %d）" % [al.size(), host0, int(G.pending_battle.att_troops)])
+		var rr: Dictionary = {"winner": 0, "att_left": int(G.pending_battle.att_troops) / 2, "def_left": 0, "kills": 1, "gen_kills": 0, "hp_pct": 1.0, "player_down": false}
 		G.finish_battle(rr)
+		if G.pending_battle == null:
+			check(G.host(al) < host0 and G.host(al) >= host0 / 2 - al.size(), "战后将领部曲按伤亡折损 %d → %d" % [host0, G.host(al)])
+			G._gens_muster()
+			check(G.host(al) > host0 / 2, "将领在自家城里每月补员")
 		if G.pending_battle != null and G.pending_battle.type == "palace":
 			G.finish_battle(rr)
 		check(G.cities["洛阳"].f == "player" and G.gens[went[0]].city == "洛阳" and G.gens[mg[0]].city == "陈留", "得胜后随征将领同你进驻新城，太守仍在原城")

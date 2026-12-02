@@ -64,7 +64,9 @@ var gens_down: Array = []       # 被玩家亲手击破的敌将
 var squad_res := {}             # 上阵的亲兵：名册序号 -> {alive, kills}
 # 攻城战：城墙高度、云梯位置。区域 zone：0 城外 1 城头 2 城内
 const WALL_Y := 10.0
-const LADDER_X := [-48.0, -24.0, 24.0, 48.0]
+const LADDER_X := [-48.0, -31.0, -15.0, 15.0, 31.0, 48.0]
+const YARD_X := 9.0        # 瓮城内净宽的一半
+const YARD_Z := -64.0      # 瓮城后墙，内门在这里
 const GATE_HP := 700.0
 var siege := false
 var palace := false
@@ -80,6 +82,8 @@ var bridges: Array = []         # [x 起, x 止]
 var last_stand := false      # 守方只剩这一座城：背水一战，死战不退
 var x_lim := 68.0
 var z_max := 68.0
+var open_field := false      # 野战：场地大得多，两军隔着一段路列阵
+var gap := 30.0              # 两军开战时各离中线多远
 var bio := {}
 var looks := ["", ""]         # 两军的装束（文化:年代）
 var arch := {}                # 城郭样式
@@ -87,6 +91,19 @@ var links: Array = []           # 云梯与马道：{kind, a, b, t, za, zb, up}
 var gate_hp := GATE_HP
 var gate_open := false
 var gate_node: Node3D
+# 城内的布局按地方和年代生成（_plan_city）：
+var plan := "fang"            # fang 里坊 / lv 闾里 / jie 街巷 / insula 方格街区 / maze 土城迷巷 / village 散村 / camp 毡帐营地
+var rows: Array = []          # 每排院落：{z0 靠城门一侧, z1 靠府衙一侧, cells [[xa, xb]…], lanes [巷子中线 x…，0 = 中央大街]}
+var bands: Array = []         # 横街，从城门往里数：[z 上界, z 下界, 中线 z]
+var nooks: Array = []         # 巷子里能伏兵的地方
+var ave := 8.2                # 中央大街半宽
+var ward_walls := true
+var gate2_hp := GATE_HP * 0.8      # 瓮城的内门
+var gate2_open := false
+var gate2_node: Node3D
+var jam := [false, false]          # 门洞、瓮城里是不是挤满了自己人
+var wall_men := 0                  # 城头上的守军
+var crowd_t := 0.0
 var clock := 0.0
 var last_hit_t := 0.0
 var obj_lbl: Label
@@ -128,6 +145,12 @@ func _ready() -> void:
 			colors[1] = Color("#8a8a8a")
 	troops = [int(b.att_troops), int(b.def_troops)]
 	siege = b.type == "siege"
+	open_field = b.type != "siege" and b.type != "palace" and b.type != "arena"
+	if open_field:
+		x_lim = 130.0
+		z_min = -150.0
+		z_max = 150.0
+		gap = 46.0 if b.type == "bandit" else 72.0
 	palace = b.type == "palace"
 	add_to_group("battle")
 	last_stand = (siege or palace) and Game.faction_cities(str(b.def_f)).size() <= 1
@@ -337,10 +360,13 @@ func _build_env() -> void:
 	# 树：北方尖顶松，南方圆冠阔叶
 	var trunk := HumanoidScript.cyl(0.18, 0.25, 2.4)
 	var n_tree := int(bio.trees) + (80 if b.type == "bandit" else 0)
+	var t_ext := 250.0 if open_field else 170.0
+	if open_field:
+		n_tree = int(n_tree * 2.2)
 	for i in n_tree:
-		var p := Vector3(rng.randf_range(-170, 170), 0, rng.randf_range(-170, 170))
+		var p := Vector3(rng.randf_range(-t_ext, t_ext), 0, rng.randf_range(-t_ext, t_ext))
 		var inner := 26.0 if b.type == "bandit" else 64.0
-		if absf(p.x) < inner and absf(p.z) < 75:
+		if absf(p.x) < inner and absf(p.z) < (gap + 45.0):
 			continue
 		if siege and p.z < -40 and absf(p.x) < 135:
 			continue
@@ -359,8 +385,9 @@ func _build_env() -> void:
 			crown.scale = Vector3.ONE * sc
 			_mesh(HumanoidScript.cyl(0.0, 1.25, 2.8), tc.lightened(0.06), p + Vector3(0, 5.2 * sc, 0)).scale = Vector3.ONE * sc      # 松树多一层塔尖
 	# 石块
-	for i in int(bio.rocks):
-		var p2 := Vector3(rng.randf_range(-80, 80), 0.2, rng.randf_range(-80, 80))
+	var r_ext := 140.0 if open_field else 80.0
+	for i in int(bio.rocks) * (2 if open_field else 1):
+		var p2 := Vector3(rng.randf_range(-r_ext, r_ext), 0.2, rng.randf_range(-r_ext, r_ext))
 		if siege and p2.z < -36:
 			continue
 		p2.y += ground_y(p2.x, p2.z)
@@ -369,31 +396,34 @@ func _build_env() -> void:
 	# 水塘
 	if bio.water:
 		for i in 7:
-			var wp := Vector3(rng.randf_range(72, 150) * (1.0 if i % 2 == 0 else -1.0), 0.04, rng.randf_range(-30, 120))
+			var wp := Vector3((rng.randf_range(150, 230) if open_field else rng.randf_range(72, 150)) * (1.0 if i % 2 == 0 else -1.0), 0.04, rng.randf_range(-30, 120))
 			var pond := _mesh(HumanoidScript.cyl(1.0, 1.0, 0.04, 20), Color("#4f86b8"), wp)
 			pond.scale = Vector3(rng.randf_range(8, 18), 1, rng.randf_range(6, 12))
 	if siege:
 		_build_wall()
 		_build_city(rng)
 		for i in 7:   # 攻方营帐
-			var tp := Vector3(-36 + i * 12, 1.6, 58 + (i % 2) * 5)
+			var tp := Vector3(-36 + i * 12, 1.6, 84 + (i % 2) * 5)
 			tp.y += ground_y(tp.x, tp.z)
 			_mesh(HumanoidScript.cyl(0.0, 2.6, 3.2), Color("#d9cfb4"), tp)
-	_banner(Vector3(-16, 0, 44), colors[0])
-	_banner(Vector3(16, 0, 44), colors[0])
+	var az := (gap + 22.0) if (open_field or siege) else 44.0
+	_banner(Vector3(-16, 0, az), colors[0])
+	_banner(Vector3(16, 0, az), colors[0])
 	if not palace:
-		var sp := Vector3(0, 0, 50)
+		var sp := Vector3(0, 0, az + 6.0)
 		sp.y = ground_y(sp.x, sp.z)
 		_standard(sp, str(b.att_f), 9.0)      # 攻方本阵帅旗
 	if not siege:
-		_banner(Vector3(-16, 0, -40), colors[1])
-		_banner(Vector3(16, 0, -40), colors[1])
+		_banner(Vector3(-16, 0, -az + 4.0), colors[1])
+		_banner(Vector3(16, 0, -az + 4.0), colors[1])
 
 
 # 草丛：一次绘制的大批小草簇，贴着地势
 func _grass(rng: RandomNumberGenerator, snow: bool) -> void:
 	var desert: bool = str(bio.name).contains("漠")
 	var n := 2500 if (desert or snow) else 12000
+	if open_field:
+		n = int(n * 2.2)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
@@ -409,8 +439,8 @@ func _grass(rng: RandomNumberGenerator, snow: bool) -> void:
 	var tries := 0
 	while k < n and tries < n * 4:
 		tries += 1
-		var x := rng.randf_range(-110.0, 110.0)
-		var z := rng.randf_range(-60.0, 110.0)
+		var x := rng.randf_range(-150.0, 150.0) if open_field else rng.randf_range(-110.0, 110.0)
+		var z := rng.randf_range(-165.0, 165.0) if open_field else rng.randf_range(-60.0, 125.0)
 		if siege and z < -38.0:
 			continue
 		var sc := rng.randf_range(0.5, 1.1)
@@ -439,13 +469,16 @@ func _make_terrain(rng: RandomNumberGenerator, gm: StandardMaterial3D) -> void:
 	for i in int(spec[1]):
 		var side := -1.0 if i % 2 == 0 else 1.0
 		hills.append([side * rng.randf_range(16.0, 62.0), rng.randf_range(-22.0, 60.0), rng.randf_range(18.0, 34.0), rng.randf_range(float(spec[2]), float(spec[3]))])
+	if open_field:      # 大战场：多几道缓坡，散得开些
+		for i in int(spec[1]) + 3:
+			hills.append([rng.randf_range(-125.0, 125.0), rng.randf_range(-140.0, 140.0), rng.randf_range(24.0, 46.0), rng.randf_range(float(spec[2]), float(spec[3]) * 1.3)])
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var step := 3.0
-	var x0 := -123.0
-	var z0 := -63.0
-	for iz in 62:
-		for ix in 82:
+	var step := 4.0 if open_field else 3.0
+	var x0 := -184.0 if open_field else -123.0
+	var z0 := -184.0 if open_field else -63.0
+	for iz in (92 if open_field else 62):
+		for ix in (92 if open_field else 82):
 			var xa := x0 + ix * step
 			var za := z0 + iz * step
 			for o in [[0, 0], [1, 0], [0, 1], [1, 0], [1, 1], [0, 1]]:
@@ -476,6 +509,8 @@ func ground_y(x: float, z: float) -> float:
 			y += hl[3] * exp(-d2 * 2.2)
 	if siege:
 		y *= smoothstep(-36.0, -20.0, z)
+	if open_field:
+		return y * (1.0 - smoothstep(150.0, 180.0, absf(x))) * (1.0 - smoothstep(160.0, 180.0, absf(z)))
 	return y * (1.0 - smoothstep(92.0, 116.0, absf(x))) * (1.0 - smoothstep(92.0, 116.0, z))
 
 
@@ -623,6 +658,28 @@ func _build_wall() -> void:
 		_mesh(HumanoidScript.box(Vector3(3.9, 6.0, 0.5)), Color("#3a2416"), Vector3(sx * 2.0, 3.0, -48.2), gate_node)
 		for k in 3:
 			_mesh(HumanoidScript.box(Vector3(3.9, 0.25, 0.56)), Color("#2a2a2e"), Vector3(sx * 2.0, 1.2 + k * 1.8, -48.2), gate_node)
+	# 凹字形门阙：城门缩在两座突出的墩台之间，攻门的人三面受敌
+	for sx in [-1.0, 1.0]:
+		_mesh(HumanoidScript.box(Vector3(5.0, WALL_Y + 2.6, 3.8)), stone.darkened(0.05), Vector3(sx * 8.5, (WALL_Y + 2.6) / 2, -46.3))
+		_mesh(HumanoidScript.box(Vector3(5.6, 0.5, 4.4)), dark, Vector3(sx * 8.5, WALL_Y + 2.85, -46.3))
+		for k in 3:
+			_mesh(HumanoidScript.box(Vector3(1.0, 0.9, 0.6)), stone.lightened(0.08), Vector3(sx * 8.5 + (k - 1) * 1.9, WALL_Y + 3.5, -44.6))
+	# 瓮城：外门之内再围一圈墙，尽头才是内门
+	var yh := 8.0
+	var yd := -54.0 - (YARD_Z - 1.4)
+	for sx in [-1.0, 1.0]:
+		_mesh(HumanoidScript.box(Vector3(1.4, yh, yd)), stone.darkened(0.04), Vector3(sx * (YARD_X + 0.7), yh / 2, -54.0 - yd / 2))
+		_mesh(HumanoidScript.box(Vector3(1.9, 0.4, yd + 0.4)), dark, Vector3(sx * (YARD_X + 0.7), yh + 0.2, -54.0 - yd / 2))
+		var bw := YARD_X + 1.4 - 3.6
+		_mesh(HumanoidScript.box(Vector3(bw, yh, 1.4)), stone.darkened(0.04), Vector3(sx * (3.6 + bw / 2), yh / 2, YARD_Z - 0.7))
+	_mesh(HumanoidScript.box(Vector3(7.2, yh - 5.6, 1.4)), stone.darkened(0.04), Vector3(0, 5.6 + (yh - 5.6) / 2, YARD_Z - 0.7))
+	_mesh(HumanoidScript.box(Vector3(YARD_X * 2 + 3.2, 0.4, 1.9)), dark, Vector3(0, yh + 0.2, YARD_Z - 0.7))
+	gate2_node = Node3D.new()
+	world.add_child(gate2_node)
+	for sx in [-1.0, 1.0]:
+		_mesh(HumanoidScript.box(Vector3(3.5, 5.6, 0.45)), Color("#3a2416"), Vector3(sx * 1.8, 2.8, YARD_Z - 0.7), gate2_node)
+		for k in 3:
+			_mesh(HumanoidScript.box(Vector3(3.5, 0.22, 0.5)), Color("#2a2a2e"), Vector3(sx * 1.8, 1.1 + k * 1.7, YARD_Z - 0.7), gate2_node)
 	# 城楼架在柱子上，不挡城头走道
 	for x in [0.0, -60.0, 60.0, -120.0, 120.0]:
 		var w := 22.0 if x == 0.0 else 11.0
@@ -789,10 +846,150 @@ func _solid(pos: Vector3, sz: Vector3) -> void:
 	cs.shape = bx
 	sb.add_child(cs)
 	sb.position = pos
+	sb.collision_layer = 3      # 第 2 层：人跳在半空时只认墙，不认人
 	world.add_child(sb)
 
 
-# 城内：门内横街、中央大街、十字街、府衙前广场；四片街坊是整块的障碍
+# 城里怎么排：看是哪一方水土、哪个年代。中原先秦是大块的闾里，汉唐是方正的里坊，五代以后坊墙倒了、成了街巷；
+# 西域、波斯、大食、天竺、吐蕃是挤挤挨挨的土城迷巷；罗马是方格街区；草原是散开的毡帐；倭、北地、南洋是疏落的村寨。
+# 同一种排法，每座城的排数、宽窄、巷子位置也各不相同（按城名定，同一座城每次一样）。
+func _plan_city(rng: RandomNumberGenerator) -> void:
+	var cul := str(arch.cul)
+	var era: String = Game.scenario
+	var size := int(Game.cities[b.to].size) if Game.cities.has(str(b.to)) else 2
+	plan = "fang"
+	if str(arch.homes) == "yurt":
+		plan = "camp"
+	elif cul in ["xiyu", "persia", "arab", "india", "tibet"]:
+		plan = "maze"
+	elif cul in ["wa", "north", "sea"]:
+		plan = "village"
+	elif cul == "rome":
+		plan = "insula"
+	elif era == "wudai":
+		plan = "jie"
+	elif era == "zhanguo":
+		plan = "lv"
+	if str(b.get("plan", "")) != "":
+		plan = str(b.plan)
+	var depths: Array = [8.0, 5.7, 5.7]
+	var streets: Array = [8.0, 2.6]
+	var ncol := 4            # > 0：等宽几列（左右对称）；0：宽窄随意，左右各排各的
+	var wr := [7.0, 12.0]    # 院落宽
+	var lr := [3.0, 3.0]     # 巷子宽
+	ave = 8.2
+	ward_walls = false
+	match plan:
+		"fang":
+			ward_walls = true
+			if size <= 1:
+				depths = [9.5, 9.5]
+				streets = [7.0]
+				ncol = 3
+			elif rng.randf() < 0.5:
+				depths = [7.0, 6.2, 6.2]
+				streets = [7.0, 3.0]
+		"lv":
+			ward_walls = true
+			depths = [11.0, 11.0]
+			streets = [8.0]
+			ncol = 3
+			lr = [3.6, 3.6]
+		"jie":
+			depths = [5.0, 5.0, 5.0, 5.0]
+			streets = [3.0, 4.4, 2.6] if rng.randf() < 0.5 else [4.4, 2.6, 3.0]
+			ncol = 0
+			wr = [7.0, 12.5]
+			lr = [2.6, 3.4]
+			ave = 7.4
+		"insula":
+			depths = [6.6, 6.6, 6.6]
+			streets = [5.0, 5.0]
+			ncol = 4 if size >= 2 else 3
+			lr = [4.2, 4.2]
+			ave = 9.0
+		"maze":
+			if rng.randf() < 0.5:
+				depths = [6.5, 4.6, 5.2, 4.8]
+				streets = [2.4, 4.0, 2.4]
+			else:
+				depths = [5.0, 7.5, 6.0]
+				streets = [2.8, 4.6]
+			ncol = 0
+			wr = [5.0, 11.0]
+			lr = [2.2, 2.8]
+			ave = 7.0
+		"village":
+			depths = [6.0, 6.0, 6.0]
+			streets = [5.5, 5.5]
+			ncol = 0
+			wr = [6.0, 9.0]
+			lr = [4.0, 7.5]
+			ave = 9.5
+		"camp":
+			depths = [5.6, 5.6, 5.6]
+			streets = [6.4, 6.4]
+			ncol = 0
+			wr = [5.6, 5.6]
+			lr = [6.0, 10.0]
+			ave = 10.5
+	rows.clear()
+	bands.clear()
+	nooks.clear()
+	var z := -70.0
+	bands.append([-55.4, z, -67.6])
+	for ri in depths.size():
+		var row := {"z0": z, "z1": z - float(depths[ri]), "cells": [], "lanes": [0.0]}
+		var half: Array = []      # 等宽时先排一边，另一边照抄
+		for sg in [1.0, -1.0]:
+			var spans: Array = []
+			if ncol > 0:
+				if sg < 0.0:
+					spans = half
+				else:
+					var w: float = (55.6 - ave - (ncol - 1) * float(lr[0])) / ncol
+					for ci in ncol:
+						spans.append([ave + ci * (w + float(lr[0])), ave + ci * (w + float(lr[0])) + w])
+					half = spans
+			else:
+				var x := ave + rng.randf_range(0.0, 1.2)
+				while true:
+					var w2 := rng.randf_range(float(wr[0]), float(wr[1]))
+					if x + w2 > 57.0:
+						w2 = 57.0 - x
+						if w2 < float(wr[0]) * 0.8:
+							break
+					if plan == "maze" and spans.size() == 2 and ri == 1 and sg > 0.0:
+						x += w2 + float(lr[0])      # 留一块空场：巷子里的小广场
+						spans.append([])
+						continue
+					spans.append([x, x + w2])
+					x += w2 + rng.randf_range(float(lr[0]), float(lr[1]))
+					if x > 57.0 - float(wr[0]) * 0.8:
+						break
+			var prev := -1.0
+			var last := ave
+			for sp in spans:
+				if sp.is_empty():
+					continue
+				row.cells.append([sp[0], sp[1]] if sg > 0.0 else [-sp[1], -sp[0]])
+				if prev >= 0.0:
+					row.lanes.append(sg * (prev + float(sp[0])) / 2.0)
+				prev = float(sp[1])
+				last = prev
+			if last <= 57.5:
+				row.lanes.append(sg * (last + 60.0) / 2.0)      # 贴着城墙的环城巷
+		rows.append(row)
+		for lx in row.lanes:
+			if lx != 0.0 and absf(lx) < 50.0:
+				nooks.append(Vector3(lx, 0, (float(row.z0) + float(row.z1)) / 2.0))
+		z = float(row.z1) - (float(streets[ri]) if ri < streets.size() else 0.0)
+		if ri < streets.size():
+			bands.append([float(row.z1), z, (float(row.z1) + z) / 2.0])
+	bands.append([float(rows[-1].z1), -121.0, -105.0])
+
+
+# 城内：门内横街、中央大街、几条横街、府衙前广场；院落是一块块实心的障碍，中间是巷子
 func _build_city(rng: RandomNumberGenerator) -> void:
 	var wallc := Color(str(bio.wall))
 	var housec := Color(str(bio.house))
@@ -802,22 +999,39 @@ func _build_city(rng: RandomNumberGenerator) -> void:
 	_mesh(HumanoidScript.box(Vector3(130, 7, 2)), wallc, Vector3(0, 3.5, -123))
 	for sx in [-1.0, 1.0]:
 		_mesh(HumanoidScript.box(Vector3(2, 7, 70)), wallc, Vector3(sx * 62.0, 3.5, -89))
-	for blk in [[-66.0, -76.0], [-100.0, -86.0]]:
-		for sx in [-1.0, 1.0]:
-			var z0: float = blk[0]
-			var z1: float = blk[1]
-			var depth := absf(z1 - z0)
-			_solid(Vector3(sx * 32.0, 2.0, (z0 + z1) / 2), Vector3(50, 4, depth))
-			for k in 4:
-				var hw := rng.randf_range(9.5, 11.5)
+	var fw := wallc.darkened(0.18)
+	_plan_city(rng)
+	var homes := str(arch.homes)
+	var hk := -1
+	for row in rows:
+		var z0: float = row.z0
+		var z1: float = row.z1
+		var depth := absf(z1 - z0)
+		var zc := (z0 + z1) / 2
+		for sx in [1.0]:
+			for cell in row.cells:      # 每座院落一个实心块；院落之间就是巷子
+				hk += 1
+				var wc: float = (cell[0] + cell[1]) / 2.0
+				var ww: float = cell[1] - cell[0]
+				_solid(Vector3(wc, 2.0, zc), Vector3(ww, 4, depth))
+				if ward_walls or homes == "stilt":      # 坊墙；干栏底下是空的，围一圈篱笆才看得出过不去
+					var wcol := fw if ward_walls else Color("#6b4a2b")
+					var wh := 2.3 if ward_walls else 1.3
+					for fz in [z0 - 0.2, z1 + 0.2]:
+						_mesh(HumanoidScript.box(Vector3(ww, wh, 0.4 if ward_walls else 0.15)), wcol, Vector3(wc, wh / 2, fz))
+					for fx in [cell[0] + 0.2, cell[1] - 0.2]:
+						_mesh(HumanoidScript.box(Vector3(0.4 if ward_walls else 0.15, wh, depth)), wcol, Vector3(fx, wh / 2, zc))
+					if ward_walls:
+						_mesh(HumanoidScript.box(Vector3(ww + 0.3, 0.16, depth + 0.3)), roofc.darkened(0.1), Vector3(wc, 2.36, zc)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				var hw := ww - (1.0 if ward_walls else 0.3)
 				var hh := rng.randf_range(3.0, 4.4)
-				var c := Vector3(sx * (13.0 + k * 12.6), 0, (z0 + z1) / 2)
+				var c := Vector3(wc, 0, zc)
 				var hc := housec.darkened(rng.randf() * 0.12)
-				var homes := str(arch.homes)
-				var door_z := (depth / 2 - 0.25) * (1.0 if k % 2 == 0 else -1.0)
-				if homes == "yurt":          # 毡帐
-					for dz in [-depth * 0.24, depth * 0.24]:
-						var yr := minf(hw, depth * 0.5) * 0.42
+				var hd := depth - (1.0 if ward_walls else 0.3)      # 屋身的进深
+				var door_z := (depth / 2 - 0.02) * (1.0 if hk % 2 == 0 else -1.0)
+				if homes == "yurt":          # 毡帐：营地里一格一顶
+					for dz in ([0.0] if plan == "camp" else [-depth * 0.24, depth * 0.24]):
+						var yr := (minf(ww, depth) * 0.5 - 0.1) if plan == "camp" else minf(hw, depth * 0.5) * 0.42
 						_mesh(HumanoidScript.cyl(yr, yr, 2.2, 14), hc, c + Vector3(0, 1.1, dz))
 						_mesh(HumanoidScript.cyl(0.5, yr * 1.06, 1.4, 14), roofc, c + Vector3(0, 2.9, dz))
 						_mesh(HumanoidScript.cyl(yr * 1.02, yr * 1.02, 0.18, 14), colors[1].darkened(0.2), c + Vector3(0, 2.1, dz))
@@ -826,18 +1040,18 @@ func _build_city(rng: RandomNumberGenerator) -> void:
 					for px in [-hw * 0.4, hw * 0.4]:
 						for pz in [-depth * 0.38, depth * 0.38]:
 							_mesh(HumanoidScript.cyl(0.18, 0.18, 1.8, 6), Color("#4a3322"), c + Vector3(px, 0.9, pz))
-					_mesh(HumanoidScript.box(Vector3(hw, hh * 0.7, depth - 0.6)), hc, c + Vector3(0, 1.8 + hh * 0.35, 0))
+					_mesh(HumanoidScript.box(Vector3(hw, hh * 0.7, hd)), hc, c + Vector3(0, 1.8 + hh * 0.35, 0))
 					var sr := _mesh(HumanoidScript.cyl(0.0, 1.0, 1.0, 4), roofc, c + Vector3(0, 1.8 + hh * 0.7 + 1.4, 0))
 					sr.rotation.y = PI / 4
 					sr.scale = Vector3(hw * 0.85, 2.8, depth * 0.85)
 					continue
-				_mesh(HumanoidScript.box(Vector3(hw, hh, depth - 0.6)), hc, c + Vector3(0, hh / 2, 0))
+				_mesh(HumanoidScript.box(Vector3(hw, hh, hd)), hc, c + Vector3(0, hh / 2, 0))
 				if homes == "flat" or homes == "dome":      # 平顶土屋，或其上起穹顶
-					_mesh(HumanoidScript.box(Vector3(hw + 0.4, 0.35, depth - 0.2)), roofc, c + Vector3(0, hh + 0.17, 0))
-					if homes == "dome" and k % 2 == 0:
-						var dm := _mesh(HumanoidScript.ball(1.0), Color(str(arch.dome)) if k == 0 else hc.lightened(0.1), c + Vector3(0, hh + 0.2, 0))
+					_mesh(HumanoidScript.box(Vector3(hw + 0.2, 0.35, hd + 0.2)), roofc, c + Vector3(0, hh + 0.17, 0))
+					if homes == "dome" and hk % 2 == 0:
+						var dm := _mesh(HumanoidScript.ball(1.0), Color(str(arch.dome)) if hk == 0 else hc.lightened(0.1), c + Vector3(0, hh + 0.2, 0))
 						dm.scale = Vector3(hw * 0.32, 1.9, depth * 0.3)
-					elif k % 2 == 1:
+					elif hk % 2 == 1:
 						_mesh(HumanoidScript.box(Vector3(hw * 0.45, 1.6, depth * 0.4)), hc.darkened(0.06), c + Vector3(hw * 0.15, hh + 1.1, depth * 0.1))
 				else:
 					var roof := _mesh(HumanoidScript.cyl(0.0, 1.0, 1.0, 4), roofc, c + Vector3(0, hh + (1.3 if homes == "thatch" else 0.9), 0))
@@ -907,7 +1121,7 @@ func _build_city(rng: RandomNumberGenerator) -> void:
 	_standard(Vector3(-16.5, 0, -108), str(b.def_f), 9.0)
 	_standard(Vector3(13.5, 0, -108), str(b.def_f), 9.0)
 	for sx in [-1.0, 1.0]:      # 街口灯柱
-		for z in [-64.0, -78.0, -84.0, -100.0]:
+		for z in [-68.0, -79.0, -85.0, -100.0]:
 			_mesh(HumanoidScript.cyl(0.08, 0.1, 2.6), Color("#3a2a1a"), Vector3(sx * 6.4, 1.3, z))
 			_mesh(HumanoidScript.box(Vector3(0.4, 0.5, 0.4)), Color("#d8a03a"), Vector3(sx * 6.4, 2.7, z))
 
@@ -931,8 +1145,13 @@ func _garrison() -> void:
 	var n_in := (n - n_wall) if hold else int(n * 0.35)
 	for i in n_wall:
 		sol[i].place(Vector3(lerpf(-44.0, 44.0, (i + 0.5) / n_wall), WALL_Y, -49.9), 1)
+	var mi := 0
 	for i in n_in:
-		sol[n - 1 - i].place(Vector3((i % 6 - 2.5) * 2.0, 0, -86.0 - (i / 6) * 2.4), 2)
+		if i % 4 == 3 and not nooks.is_empty():      # 四个里有一个伏在巷子里
+			sol[n - 1 - i].place(nooks[(i / 4) % nooks.size()] + Vector3(0, 0, ((i / 4 / nooks.size()) % 3 - 1) * 1.3), 2)
+		else:
+			sol[n - 1 - i].place(Vector3((mi % 6 - 2.5) * 2.0, 0, -84.0 - (mi / 6) * 2.4), 2)
+			mi += 1
 	var best = null
 	for u in rest:
 		if u.is_general and (best == null or u.war > best.war):
@@ -943,7 +1162,7 @@ func _garrison() -> void:
 		var k := 0
 		for u in rest:
 			if u != best:
-				u.place(Vector3((k % 8 - 3.5) * 3.2, 0, -61.0 - (k / 8) * 3.0), 2)
+				u.place(Vector3((k % 4 - 1.5) * 2.8, 0, -71.0 - (k / 4 % 5) * 2.6), 2)      # 中央大街上待命
 				k += 1
 	if defense == "wall":
 		player.place(Vector3(6, WALL_Y, -51), 1)
@@ -960,13 +1179,13 @@ func enemy_in_zone(team: int, z: int) -> bool:
 	return false
 
 
-func nearest_link(f, kind: String, raised_only := false):
+func nearest_link(f, kind: String, raised_only := false, by_b := false):
 	var best = null
 	var best_d := INF
 	for l in links:
 		if l.kind != kind or (raised_only and not l.up):
 			continue
-		var d: float = f.position.distance_squared_to(l.a)
+		var d: float = f.position.distance_squared_to(l.b if by_b else l.a)
 		if d < best_d:
 			best_d = d
 			best = l
@@ -975,7 +1194,7 @@ func nearest_link(f, kind: String, raised_only := false):
 
 # 攻方各队分头去不同的云梯，中间两架人多些
 func ladder_for(f) -> Dictionary:
-	var want: float = LADDER_X[[1, 2, 1, 2, 0, 3][f.get_instance_id() % 6]]
+	var want: float = LADDER_X[[2, 3, 1, 4, 2, 3, 0, 5][f.get_instance_id() % 8]]
 	for l in links:
 		if l.kind == "ladder" and is_equal_approx(l.a.x, want):
 			return l
@@ -1000,7 +1219,20 @@ func raise_ladder(l: Dictionary) -> void:
 	Sfx.play_at("gate_hit", a, -4.0)
 
 
-func hit_gate(power: float) -> void:
+func hit_gate(power: float, inner := false) -> void:
+	if inner:
+		if gate2_open:
+			return
+		gate2_hp -= power
+		last_hit_t = clock
+		Sfx.play_at("gate_hit", Vector3(0, 0, YARD_Z))
+		if gate2_hp <= 0.0:
+			gate2_open = true
+			gate2_node.queue_free()
+			_planks(YARD_Z - 3.0, YARD_Z + 4.0)
+			_msg(Lang.t("城门已破！杀入城中！"))
+			Sfx.play("gate_break")
+		return
 	if gate_open:
 		return
 	gate_hp -= power
@@ -1009,11 +1241,52 @@ func hit_gate(power: float) -> void:
 	if gate_hp <= 0.0:
 		gate_open = true
 		gate_node.queue_free()
-		for k in 5:      # 碎门板
-			var pl := _mesh(HumanoidScript.box(Vector3(1.6, 0.12, 2.6)), Color("#3a2416"), Vector3(randf_range(-3.5, 3.5), 0.08, randf_range(-58, -45)))
-			pl.rotation.y = randf() * TAU
-		_msg(Lang.t("城门已破！杀入城中！"))
+		_planks(-56.0, -45.0)
+		_msg(Lang.t("外门已破！冲进瓮城，再破内门！"))
 		Sfx.play("gate_break")
+
+
+func _planks(z0: float, z1: float) -> void:      # 碎门板
+	for k in 5:
+		var pl := _mesh(HumanoidScript.box(Vector3(1.6, 0.12, 2.6)), Color("#3a2416"), Vector3(randf_range(-3.0, 3.0), 0.08, randf_range(z0, z1)))
+		pl.rotation.y = randf() * TAU
+
+
+# 两道门都破了，城才算开
+func breached() -> bool:
+	return gate_open and gate2_open
+
+
+# 过城门的路：对准门洞，穿瓮城，过内门。inward = 往城里去
+func gate_path(p: Vector3, sx: float, inward: bool) -> Vector3:
+	if inward:
+		if p.z > -46.0:
+			return Vector3(sx, 0, -45.2) if absf(p.x - sx) > 1.0 else Vector3(sx, 0, -60.0)
+		if p.z > YARD_Z + 2.5 and absf(p.x - sx) > 0.9:
+			return Vector3(sx, 0, YARD_Z + 2.0)
+		return Vector3(sx, 0, YARD_Z - 4.0)
+	if p.z < YARD_Z - 1.0:
+		if absf(p.x) > 2.4 or p.z < YARD_Z - 4.5:
+			return Vector3(clampf(p.x, -2.0, 2.0), 0, YARD_Z - 3.4)
+		return Vector3(p.x, 0, -60.0)
+	if p.z < -56.5 and absf(p.x) > 2.6:
+		return Vector3(clampf(p.x, -2.0, 2.0), 0, -57.5)
+	return Vector3(clampf(p.x, -2.4, 2.4), 0, -44.0)
+
+
+# 每半秒数一次：门洞与瓮城里挤了多少自己人，城头上站了多少守军
+func _count_crowd() -> void:
+	wall_men = 0
+	for t in 2:
+		var c := 0
+		for u in units[t]:
+			if u.dead:
+				continue
+			if u.zone == 0 and u.position.z < -43.5 and absf(u.position.x) < 10.0:
+				c += 1
+			elif t == 1 and u.zone == 1:
+				wall_men += 1
+		jam[t] = c >= 16
 
 
 # 城墙、门洞、城内的活动范围（代替碰撞体）。顺带更新所在区域。
@@ -1023,7 +1296,6 @@ func constrain(f) -> void:
 		p.x = clampf(p.x, -58.0, 58.0)
 		p.z = clampf(p.z, -53.2, -49.2)
 	else:
-		var in_gate: bool = gate_open and absf(p.x) < 3.4
 		if f.zone == 0:
 			if moat:
 				if p.z >= MOAT_Z1:
@@ -1040,28 +1312,129 @@ func constrain(f) -> void:
 					if not on_bridge:
 						p.z = (MOAT_Z1 + 0.02) if f.moat_side >= 0 else (MOAT_Z0 - 0.02)
 			if p.z < -46.6:
-				if in_gate:
-					if p.z < -55.4:
-						f.zone = 2
-				else:
-					p.z = -46.6
-			p.z = minf(p.z, 68.0)
+				if not gate_open:
+					p.z = -46.6      # 城门关着：谁也过不去
+				elif p.z > -55.4:    # 墙身这一段只有门洞能过
+					if absf(p.x) < 3.4:
+						p.x = clampf(p.x, -3.1, 3.1)
+					else:
+						p.z = -55.4 if f.yard else -46.6
+				else:                # 瓮城里
+					f.yard = true
+					p.x = clampf(p.x, -YARD_X + 0.4, YARD_X - 0.4)
+					if p.z < YARD_Z + 0.4:
+						if gate2_open and absf(p.x) < 3.4:
+							p.x = clampf(p.x, -3.1, 3.1)
+							if p.z < YARD_Z - 1.4:
+								f.zone = 2
+								f.yard = false
+						else:
+							p.z = YARD_Z + 0.4
+			else:
+				f.yard = false
+				if p.z < -44.2 and absf(p.x) > 6.0 and absf(p.x) < 11.0:      # 门阙的墩台
+					p.z = -44.2
+			p.z = minf(p.z, 92.0)
 		else:
-			if p.z > -55.4:
-				if in_gate:
-					if p.z > -46.6:
+			p.z = minf(p.z, -55.4)
+			var ox := YARD_X + 1.4      # 瓮城的墙挡在门内横街当中
+			var oz := YARD_Z - 1.4
+			if absf(p.x) < ox and p.z > oz:
+				if gate2_open and absf(p.x) < 3.4:
+					p.x = clampf(p.x, -3.1, 3.1)
+					if p.z > YARD_Z + 0.4:
 						f.zone = 0
+						f.yard = true
+				elif ox - absf(p.x) < p.z - oz:
+					p.x = ox if p.x >= 0.0 else -ox
 				else:
-					p.z = -55.4
+					p.z = oz
 			p.z = maxf(p.z, -109.5 if absf(p.x) < 14.5 else -121.0)
 			p.x = clampf(p.x, -60.0, 60.0)
-		if in_gate and p.z < -46.6 and p.z > -55.4:
-			p.x = clampf(p.x, -3.1, 3.1)
 	f.position = p
+
+
+# 城内认路：三条横街（门内横街、十字街、府前广场）靠中央大街相连，四片街坊是实心的。
+# 不在同一条街上，就先回中央大街，再顺着大街走到对方那条横街。
+func _street(z: float) -> int:      # 在第几条横街上（1 起）；0 = 不在横街上（在巷子里）
+	for i in bands.size():
+		var top: float = bands[i][0]
+		var bot: float = bands[i][1]
+		if (i == 0 or z <= top) and (i == bands.size() - 1 or z >= bot):
+			return i + 1
+	return 0
+
+
+func _row_at(z: float) -> int:
+	var best := 0
+	var bd := INF
+	for i in rows.size():
+		var d := absf(z - (float(rows[i].z0) + float(rows[i].z1)) / 2.0)
+		if d < bd:
+			bd = d
+			best = i
+	return best
+
+
+func _lane(ri: int, px: float, tx: float, here := false) -> float:      # 这一排里挑哪条巷子；here = 就认离 px 最近的
+	var best := 0.0
+	var bd := INF
+	for c in rows[ri].lanes:
+		var d: float = absf(px - c) + (0.0 if here else absf(tx - c))
+		if d < bd:
+			bd = d
+			best = c
+	return best
+
+
+func city_route(p: Vector3, t: Vector3) -> Vector3:
+	var sp := _street(p.z)
+	var st := _street(t.z)
+	var ps := 1.0 if p.x >= 0.0 else -1.0
+	var ts := 1.0 if t.x >= 0.0 else -1.0
+	# 门内横街被瓮城隔成左右两半，只在瓮城背后那一条（z≈-67.6）连通
+	if sp == 1 and p.z > -66.2:
+		if st == 1 and ps == ts and absf(t.x) >= YARD_X + 1.4:
+			return t
+		return Vector3(ps * maxf(absf(p.x), YARD_X + 2.4), 0, -67.6)
+	if sp == 1 and st == 1:
+		if t.z > -66.2:
+			var tx := ts * maxf(absf(t.x), YARD_X + 2.4)
+			return Vector3(tx, 0, -67.6) if absf(p.x - tx) > 1.0 else t
+		return t
+	var aw := ave - 0.8
+	if (sp != 0 and sp == st) or (absf(p.x) < aw and absf(t.x) < aw):
+		return t
+	# 把街和巷排成一条线：第 k 条横街在 k，第 r 排院落（及其间的巷子）在 r + 1.5
+	var rt := _row_at(t.z)
+	var tpos: float = float(st) if st != 0 else rt + 1.5
+	if sp != 0:
+		var inward: bool = tpos > float(sp)
+		var ri := (sp - 1) if inward else (sp - 2)
+		var nb := (sp + 1) if inward else (sp - 1)
+		var c := _lane(ri, p.x, t.x)
+		if st == 0 and ri == rt:      # 对方就在紧挨着的这排巷子里
+			c = _lane(rt, t.x, t.x, true)
+		var bx := clampf(p.x, -aw + 0.4, aw - 0.4) if c == 0.0 else c
+		if absf(p.x - bx) > 0.6:
+			return Vector3(bx, 0, bands[sp - 1][2])
+		return Vector3(bx, 0, t.z) if (st == 0 and ri == rt) else Vector3(bx, 0, bands[nb - 1][2])
+	# 人在巷子里：顺着脚下这条巷子，走到朝对方去的那条横街
+	var rp := _row_at(p.z)
+	var cl := _lane(rp, p.x, p.x, true)
+	if st == 0 and rt == rp and absf(_lane(rt, t.x, t.x, true) - cl) < 0.1:
+		return t
+	var go_in: bool = tpos > rp + 1.5 or (st == 0 and rt == rp and absf(p.z - float(rows[rp].z1)) < absf(p.z - float(rows[rp].z0)))
+	var nb2 := (rp + 2) if go_in else (rp + 1)
+	return Vector3(clampf(p.x, -aw + 0.4, aw - 0.4) if cl == 0.0 else cl, 0, bands[nb2 - 1][2])
 
 
 # 要去的地方隔着护城河时，先奔最顺路的桥。返回眼下该朝哪个点走。
 func moat_route(p: Vector3, t: Vector3) -> Vector3:
+	if siege and p.z < -55.4 and t.z < -55.4:
+		if (absf(p.x) < YARD_X + 0.2 and p.z > YARD_Z - 0.2) or (absf(t.x) < YARD_X + 0.2 and t.z > YARD_Z - 0.2):
+			return t      # 瓮城里是一块空地
+		return city_route(p, t)
 	if not moat:
 		return t
 	var ps := 1 if p.z >= MOAT_Z1 else (-1 if p.z <= MOAT_Z0 else 0)
@@ -1157,11 +1530,13 @@ func _spawn_all() -> void:
 	get_viewport().mesh_lod_threshold = 3.0 if crowded else 1.0
 	ridx = [] if b.type == "arena" else Game.fit_idx()
 	var gen_lists: Array = [b.att_gens, b.def_gens]
-	var spread := 22.0 if b.type == "bandit" else (30.0 if not palace else (float(hall.front) - float(hall.back)) * 0.3)
+	var spread := gap if not palace else (float(hall.front) - float(hall.back)) * 0.3
 	var cols := 15 if not palace else (6 if x_lim < 12.0 else (8 if x_lim < 16.0 else 10))
 	for team in 2:
 		var back := 1.0 if team == 0 else -1.0
 		var z0 := spread * back
+		if siege:      # 攻方在远处列阵；出城的守军背靠城墙
+			z0 = 52.0 if team == 0 else -22.0
 		var gl: Array = gen_lists[team]
 		for i in gl.size():
 			var g = Game.gens.get(gl[i], null)
@@ -1251,10 +1626,11 @@ func _reinforce() -> void:
 			k += 1
 			pool[team] -= 1
 			var back := 1.0 if team == 0 else -1.0
-			var pos := Vector3(randf_range(-16.0, 16.0), 0, back * (58.0 if siege else 46.0))
+			var pos := Vector3(randf_range(-16.0, 16.0), 0, back * (72.0 if siege else gap + 18.0))
 			var zone := 0
 			if siege and team == 1:      # 守军的后援从城里出来
-				pos = Vector3(randf_range(-18.0, 18.0), 0, -70.0 + randf_range(-3.0, 3.0))
+				# 落在十字街上（两侧街坊是实心的，落进去就出不来了）
+				pos = Vector3(randf_range(-12.0, 12.0), 0, -103.5 + randf_range(-1.8, 1.8))      # 府前广场
 				zone = 2
 			elif palace:
 				pos = Vector3(randf_range(-x_lim + 2.0, x_lim - 2.0), 0, (float(hall.front) - 2.0) if team == 0 else (float(hall.back) + 2.0))
@@ -1276,6 +1652,7 @@ func _reinforce() -> void:
 			var u = _add_unit(team, kind, pos, "", 50, wpn, mt, "", str(roster[ri].name) if ri >= 0 else "")
 			if siege:
 				u.place(pos, zone)
+				u.to_wall = team == 1      # 守军后援：城门关着出不去，就上城头
 			if ri >= 0:
 				u.in_squad = true
 				u.roster_i = ri
@@ -1410,6 +1787,28 @@ func _feed(txt: String, col: Color) -> void:
 		feed.pop_front()
 
 
+# 这一点是不是在实心的东西里：街坊、城墙、瓮城的墙。from_wall = 城头射出的箭（探身出垛口，不算被自家城墙挡住）
+func solid_at(p: Vector3, from_wall := false) -> bool:
+	var ax := absf(p.x)
+	if p.z < -55.0:
+		if p.y < 4.4 and p.z < -70.0:
+			for row in rows:
+				if p.z < row.z0 and p.z > row.z1:
+					for cell in row.cells:
+						if p.x > cell[0] and p.x < cell[1]:
+							return true      # 院落
+					break
+		if p.y < 8.0 and p.z > YARD_Z - 1.4:
+			if ax > YARD_X and ax < YARD_X + 1.4:
+				return true      # 瓮城侧墙
+			if p.z < YARD_Z and ax < YARD_X + 1.4 and not (gate2_open and ax < 3.5 and p.y < 5.6):
+				return true      # 瓮城后墙与内门
+		return false
+	if not from_wall and p.z < -48.0 and p.z > -54.0 and p.y < WALL_Y - 0.4:
+		return not (gate_open and ax < 3.6 and p.y < 6.0)      # 城墙；门破了门洞是通的
+	return false
+
+
 func spawn_arrow(origin: Vector3, vel: Vector3, dmg: float, team: int, from, brk: bool) -> void:
 	var n := Node3D.new()
 	world.add_child(n)
@@ -1426,7 +1825,7 @@ func spawn_arrow(origin: Vector3, vel: Vector3, dmg: float, team: int, from, brk
 	tip.position.z = -0.48
 	n.add_child(tip)
 	n.look_at(origin + vel)
-	arrows.append({"n": n, "v": vel, "dmg": dmg, "team": team, "from": from, "brk": brk, "life": 3.0, "stuck": false})
+	arrows.append({"n": n, "v": vel, "dmg": dmg, "team": team, "from": from, "brk": brk, "life": 3.0, "stuck": false, "hi": origin.y > WALL_Y - 1.0})
 
 
 func _physics_process(delta: float) -> void:
@@ -1454,6 +1853,11 @@ func _physics_process(delta: float) -> void:
 			if absf(dv.y) < 1.0 and Vector2(dv.x, dv.z).length() < 0.5:
 				hit = e
 				break
+		if hit == null and siege and solid_at(p1, bool(a.hi)):      # 钉在墙上、屋上
+			n.position = p0
+			a.stuck = true
+			a.life = 6.0
+			continue
 		if hit != null:
 			var shooter = a.from if is_instance_valid(a.from) else null
 			hit.take_damage(a.dmg, shooter, p0, a.brk, 3.0)
@@ -1676,6 +2080,11 @@ func _process(delta: float) -> void:
 	warn_t -= delta
 	if is_instance_valid(player):
 		Sfx.listener = player.position
+	if siege:
+		crowd_t -= delta
+		if crowd_t <= 0.0:
+			crowd_t = 0.5
+			_count_crowd()
 	if not over and clock - last_hit_t > 45.0:
 		_finish_numeric()      # 两军久不接战：按余部实力了结
 	var js: Vector2 = Game.joy_stick(1)
@@ -1917,7 +2326,7 @@ func _toggle_pause() -> void:
 	else:
 		get_tree().paused = true
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		var help := Lang.t("手柄（Joy-Con）：左摇杆 移动　右摇杆 视角　ZR/R 攻击　ZL/L 格挡\nX 换兵器　− 上马/下马　按下左摇杆 疾跑　十字键 号令（上 冲锋　下 跟随/坚守　左右 换兵种）　＋ 暂停\n键鼠：WASD 移动　鼠标 视角　左键 攻击　右键 格挡\nQ 换兵器　R 上马/下马　Shift 疾跑　滚轮 远近　1/2/3 冲锋/跟随/坚守　4/5/6/7 全体/步卒/弓手/骑兵\n\n出招：按住攻击键 = 举起兵器蓄势，松开 = 劈出；蓄得久些力道更大\n四个方向：按下攻击键的一瞬，视角往哪边带，兵器就从哪边来——右 = 右斩　左 = 左斩　上 = 当头劈下　下 = 突刺\n（准星旁的小箭头就是下一击的方向；视角不动时看脚下推着的方向）\n一击只中一人。迎着对手冲上去的一击更重（速度加成），打在头上更重\n蓄势时按格挡 = 收招（虚晃一下）\n格挡：有盾举盾，没盾用兵器招架；对手兵器落下前一瞬才举挡 = 完美招架，对手被震开\n弓：准星所指即箭的去向，按住拉满再放\n骑马：带着速度能把步卒撞开；马也会挨打，马倒了人就落地；别往端平的长枪上撞\n你倒下后战斗不会停：部下接着打，Tab / ＋ 可交给余部了结\n攻城：走到云梯脚下朝城墙走 = 登城；城头内侧有马道下到城里；城门可以砍破\n\n已连接手柄：") + Game.joy_names()
+		var help := Lang.t("手柄（Joy-Con）：左摇杆 移动　右摇杆 视角　ZR/R 攻击　ZL/L 格挡\nX 换兵器　− 上马/下马　按下左摇杆 疾跑　十字键 号令（上 冲锋　下 跟随/坚守　左右 换兵种）　＋ 暂停\n键鼠：WASD 移动　鼠标 视角　左键 攻击　右键 格挡\nQ 换兵器　R 上马/下马　Shift 疾跑　滚轮 远近　1/2/3 冲锋/跟随/坚守　4/5/6/7 全体/步卒/弓手/骑兵\n\n出招：按住攻击键 = 举起兵器蓄势，松开 = 劈出；蓄得久些力道更大\n四个方向：按下攻击键的一瞬，视角往哪边带，兵器就从哪边来——右 = 右斩　左 = 左斩　上 = 当头劈下　下 = 突刺\n（准星旁的小箭头就是下一击的方向；视角不动时看脚下推着的方向）\n一击只中一人。迎着对手冲上去的一击更重（速度加成），打在头上更重\n蓄势时按格挡 = 收招（虚晃一下）\n格挡：有盾举盾，没盾用兵器招架；对手兵器落下前一瞬才举挡 = 完美招架，对手被震开\n弓：准星所指即箭的去向，按住拉满再放\n骑马：带着速度能把步卒撞开；马也会挨打，马倒了人就落地；别往端平的长枪上撞\n你倒下后战斗不会停：部下接着打，Tab / ＋ 可交给余部了结\n攻城：走到云梯脚下朝城墙走 = 登城；城头内侧有马道下到城里；城门可以砍破\n\n已连接手柄：") + Game.joy_names() + Lang.t("\n\n跳：空格 / 手柄 B。跃起时不会被人挡住，能从人堆里跳出去；骑着马也能跳") + Lang.t("\n骑马：W 催马、S 收缰（停住后再按是倒退），A / D 拨转马头；马起步、收住都要时间，跑得越快弯越大。兵器朝视角所指的方向挥")
 		pause_panel = _panel(Lang.t("暂　停"), Color.WHITE, help, [[Lang.t("继续"), _toggle_pause], [Lang.t("鸣金收兵") if b.leads else Lang.t("退出战阵"), _retreat], [Lang.t("回到主界面　（放弃此战）"), _quit_to_menu]])
 
 
@@ -1993,10 +2402,10 @@ func _build_hud() -> void:
 	hp_bar = _bar(Vector2(60, 838), Vector2(420, 26), Color("#c8372d"))
 	hp_lbl = _lbl(Vector2(60, 806), Vector2(420, 30), 20)
 	order_lbl = _lbl(Vector2(60, 772), Vector2(700, 30), 18)
-	var hint := _lbl(Vector2(800, 838), Vector2(760, 30), 16, HORIZONTAL_ALIGNMENT_RIGHT)
-	hint.text = Lang.fix(Lang.t("左键 按住蓄势·松开出手（出手前带一下鼠标定方向）　右键 格挡　Q 换兵器　R 上下马　Esc 暂停/说明"))
+	var hint := _lbl(Vector2(640, 838), Vector2(920, 30), 16, HORIZONTAL_ALIGNMENT_RIGHT)
+	hint.text = Lang.fix(Lang.t("左键 按住蓄势·松开出手（出手前带一下鼠标定方向）　右键 格挡　Q 换兵器　R 上下马　Esc 暂停/说明").replace("R ", Lang.t("空格 跳　") + "R "))
 	if not Input.get_connected_joypads().is_empty():
-		hint.text = Lang.fix(Lang.t("ZR 按住蓄势·松开出手（右摇杆定方向）　ZL 格挡　X 换兵器　− 上下马　＋ 暂停/说明"))
+		hint.text = Lang.fix(Lang.t("ZR 按住蓄势·松开出手（右摇杆定方向）　ZL 格挡　X 换兵器　− 上下马　＋ 暂停/说明").replace("X ", Lang.t("B 跳　") + "X "))
 	weapon_lbl = _lbl(Vector2(500, 838), Vector2(300, 30), 20)
 	feed_lbl = RichTextLabel.new()
 	feed_lbl.bbcode_enabled = true
@@ -2048,7 +2457,9 @@ func _update_hud() -> void:
 			mv_name = "　" + str(FighterScript.MOVES[player.cur_move].cn)
 		weapon_lbl.text = Lang.fix("【%s】%s%s%s" % [Game.item_name(player.item_id), Lang.t("·骑") if player.mounted else "", (Lang.t("　箭 %d") % player.ammo) if player.is_ranged() else "", mv_name])
 	if siege and is_instance_valid(player):
-		var gate_s := Lang.t("城门已破") if gate_open else Lang.t("城门 %d%%") % int(maxf(0.0, gate_hp) / GATE_HP * 100.0)
+		var gate_s := Lang.t("城门 %d%%") % int(maxf(0.0, gate_hp) / GATE_HP * 100.0)
+		if gate_open:
+			gate_s = Lang.t("城门已破") if gate2_open else Lang.t("外门已破 · 内门 %d%%") % int(maxf(0.0, gate2_hp) / (GATE_HP * 0.8) * 100.0)
 		var zs: String = zone_name(player.zone)
 		if pteam == 0:
 			obj_lbl.text = Lang.fix("【%s】%s　%s" % [zs, [Lang.t("击退出城之敌，走到云梯下登城，或砍破城门"), Lang.t("肃清城头，从内侧马道下城"), Lang.t("巷战：杀向府衙，击溃守军")][player.zone], gate_s])
