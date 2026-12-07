@@ -8,7 +8,7 @@ The map runs from Britain and North Africa to Korea and Japan, across four eras.
 东到朝鲜与日本，共四个时代。
 
 ![Strategy map](docs/map.png)
-![Siege battle](docs/battle.png)
+![Siege: on the wall, the gate broken, the city below](docs/battle.png)
 
 ## Features · 特色
 
@@ -21,7 +21,10 @@ The map runs from Britain and North Africa to Korea and Japan, across four eras.
   the direction you push picks left slash, right slash, overhead or thrust.
   Shields, parries, perfect parries, feints, mounted charges, manually aimed
   bows with limited arrows, and separate orders for infantry, archers and
-  cavalry. 按住蓄势、松开出手；举盾、招架、完美招架、虚晃、冲锋；弓要带箭；步、弓、骑分别下令。
+  cavalry. One blow hits one man; speed adds damage; horses can be struck down
+  and can ride men over; if you fall, your men fight on.
+  按住蓄势、松开出手；举盾、招架、完美招架、虚晃、冲锋；弓要带箭；步、弓、骑分别下令。
+  一击只中一人，速度加伤害，马会被砍倒也能撞人；你倒下了部下接着打。
 - **Faces · 容貌** — every soldier has their own face; shape yours with 18
   sliders in the face editor. 每个士兵各有一张脸；十八个参数捏出你自己的脸。
 - **Equipment · 装备** — four weapon slots (weapons, bow, arrows and shield
@@ -29,8 +32,9 @@ The map runs from Britain and North Africa to Korea and Japan, across four eras.
   speed, length, weight; armor protects by hit location. 四格兵器栏，弓与箭各占一格。
 - **Towns and villages · 城镇与村庄** — walk the streets in third person: smith,
   recruiter, trading post, tavern. Hire troops for gold, and trade goods whose
-  prices rise with distance from where they are produced. 可以走进去的城与村：
-  铁匠铺、募兵处、货栈、酒肆；花钱募兵，贩运货物，离产地越远越值钱。
+  prices rise with distance from where they are produced; one button buys up
+  to what you can carry or afford. 可以走进去的城与村：铁匠铺、募兵处、货栈、酒肆；
+  花钱募兵，贩运货物，离产地越远越值钱，一键买到驮满或钱花完。
 - **Inventory and trade windows · 装备与买卖窗口** — item pictures rendered from
   3D models, drag and drop between pack, equipment slots and the shop, a live
   preview of your character, stat comparison on hover. Recruiting, officers,
@@ -41,13 +45,15 @@ The map runs from Britain and North Africa to Korea and Japan, across four eras.
   走近任何非敌对的队伍按 E：与商队买卖、打听消息、就地投效，或动手。
 - **One party · 一支随军** — your army is the party that follows you. Its size
   is capped by your Command skill, which grows by winning battles and studying.
-  March it to an enemy city and press E to besiege; up to sixty fight on each
-  side at once and the rest arrive as reinforcements. 你的军队就是随军的这支队伍，
-  人数上限看统率；带到敌城下按 E 攻城，场上每方至多六十人，其余分批增援。
+  March it to an enemy city and press E to besiege; up to 480 soldiers are on
+  the field at once, split by the two armies' strength, and the rest arrive as
+  reinforcements. 你的军队就是随军的这支队伍，人数上限看统率；带到敌城下按 E 攻城，
+  场上同时至多四百八十人，按两军兵力的比例分，其余分批增援。
 - **Map & menus · 地图与菜单** — click the map to march (click a city, village
   or party to go there and enter / talk); a bottom bar holds Character, Pack,
-  Party, Prisoners; entering a town opens a centred town menu.
-  点地图行军，底栏放人物、行囊、部曲、俘虏；进城是居中的城镇菜单。
+  Party, Ledger, Prisoners, Camp and the world Situation, plus Officers and
+  Diplomacy once you rule; entering a town opens a centred town menu.
+  点地图行军，底栏放人物、行囊、部曲、收支、俘虏、扎营、形势，做了君主还有将领与外交；进城是居中的城镇菜单。
 - **Character · 人物** — battles give experience; each level grants one attribute
   point (Might, Command, Wits, Charm) and two skill points across eleven skills.
   打仗得经验升级，分配四项属性与十一项技能。
@@ -63,16 +69,26 @@ The map runs from Britain and North Africa to Korea and Japan, across four eras.
   in a city or persuade into your party, keep or release captured officers. Some
   of your fallen are only wounded and return after a few days' rest.
   打了胜仗弹出战利品窗口：收兵器甲仗与商队的货，收押俘虏（进城换赎金或劝降），发落被擒的敌将；倒下的部下有一部分只是负伤。
-- **Directional combat · 四向出手** — the blow comes from whichever way the view is
-  moving when you press attack; one blow hits one man; speed adds damage; horses
-  can be struck down and can ride men over; if you fall, your men fight on.
 - **Career · 从戎之路** — soldier → officer → governor → warlord → hegemon.
-  Recruit officers, send them on campaigns, appoint governors, move your capital.
+  Recruit officers, send them on campaigns, appoint governors who raise their
+  own troops, grant villages as fiefs, move your capital.
+  招揽将领、遣将出征、任命自己募兵的太守、分封村落、迁都。
+- **Legions · 军团** — as a ruler, group up to four officers into a legion based
+  in a border city; it picks its own targets, asks you for funds, and moves its
+  base forward as it conquers. The number of legions grows with your territory
+  (up to eight); rival powers field legions too. 君主可诏令至多四员将领合为军团，
+  驻在边城自己找仗打，军资不够向你请饷，破城后移驻前进；军团数随疆土增加（至多八个），别国同样有军团。
+- **Troop transfers · 调兵** — order an officer to keep bringing spare troops
+  from interior cities to a city of your choice. Transfer columns and officers
+  sent to a post march across the map as visible parties, and enemy armies,
+  patrols and bandits can intercept them. 指定一员将领把内地的余兵一趟趟带往某城；
+  调兵队和赴任的将领都在大地图上行军，会被敌军、巡逻队、山贼截击。
 - **Four eras · 四个时代** — Warring States (战国), the fall of Han (汉末),
   Sui–Tang transition (隋末唐初), Five Dynasties (五代十国); each with the
   contemporary powers of Eurasia, from Rome and Parthia to the Caliphate.
-- **Sieges · 攻城** — ladders, gates, street fighting, and a final palace fight
-  when a capital falls.
+- **Sieges · 攻城** — ladders, gates, street fighting through a deep city of
+  small houses and lanes, and a final palace fight when a capital falls.
+  云梯、城门、纵深街巷里的巷战；国都陷落时还有一场殿堂之战。
 - **Diplomacy · 外交** — gifts, alliances, allied reinforcements, betrayal.
 - **Chinese and English · 中英双语** — switch on the title screen.
 
@@ -106,7 +122,10 @@ The campaign map is played on the keyboard; battles are designed for a gamepad
 | Leave, close menu · 出城／关菜单 | Esc | B |
 | Menus · 菜单 | ↑↓ + Enter | D-pad + A |
 | Pack · 行囊 | I | X |
-| Officers · 将领 / Diplomacy · 外交 | C / P | − / (menu) |
+| Character · 人物 / Party · 部曲 / Ledger · 收支 | C / P / B | (bottom bar · 底栏) |
+| Officers · 将领 / Diplomacy · 外交 (rulers · 君主) | K / L | − / (bottom bar · 底栏) |
+| Camp · 扎营 / Situation · 形势 | T / M | (bottom bar · 底栏) |
+| Saves · 存档 | (System · 系统) | + |
 | Zoom · 缩放 | Mouse wheel, − and = | L / R |
 | Look around · 移动镜头 | Drag · 拖动 | Right stick (when not marching) |
 
@@ -121,6 +140,7 @@ The campaign map is played on the keyboard; battles are designed for a gamepad
 | Sprint · 疾跑 | Click left stick · 按下左摇杆 | Shift |
 | Switch weapon · 换兵器 | X | Q |
 | Mount / dismount · 上下马 | − | R |
+| Jump · 跳 | B | Space |
 | Orders · 号令 | D-pad: ↑ charge, ↓ follow/hold, ←→ pick infantry/archers/cavalry | 1/2/3 charge/follow/hold · 4/5/6/7 all/infantry/archers/cavalry |
 | Pause / help · 暂停 | + | Esc |
 
@@ -143,8 +163,11 @@ Everything else — scenery, armor, weapons, sound — is generated in code.
 Everything is GDScript under `scripts/`; scenes are built in code.
 
 ```sh
-godot --headless --path . -s tools/smoke_test.gd   # regression test, ~5 min, expects "失败项：0"
+godot --headless --path . -s tools/smoke_test.gd   # regression test, ~7 min, expects "失败项：0"
 godot --headless --path . -s tools/world_test.gd   # quick campaign-map simulation
+godot --headless --path . -s tools/world_sim.gd -- sanguo 40   # 40-year whole-map simulation (LMAX=n sets the legion cap)
+godot --headless --path . -s tools/convoy_test.gd  # troop transfers, map marches and interception
+godot --path . -s tools/perf_probe.gd              # frame rate of a large battle (needs a window; MODE=siege|field)
 godot --path . -s tools/pose_lab.gd -- dao slash_r,chop 0.2,0.4,0.6   # render attack poses to user://pose.png
 python3 tools/prep_mannequin.py <dir>              # rebuild assets/mannequin from the source glTF
 python3 tools/prep_head.py <dir>                   # rebuild assets/head from the MakeHuman base mesh and targets

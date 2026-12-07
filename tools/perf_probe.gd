@@ -12,7 +12,7 @@ func _process(_d: float) -> bool:
 		G.save_prefix = "user://selftest_"
 		G.autopilot = true
 		G.new_game("sanguo")
-		G.player.name = "测试"
+		G.player.name = OS.get_environment("NAME") if OS.has_environment("NAME") else "测试"
 		G.enlist("陈留")
 		G.player.rank = 3
 		G.player.lead = 60
@@ -33,7 +33,8 @@ func _process(_d: float) -> bool:
 		G.last_result = null
 		node = load("res://scenes/Battle.tscn").instantiate()
 		root.add_child(node)
-		node.player.hp = 99999.0
+		if OS.get_environment("HP") != "0":      # HP=0：不给玩家加血（拍截图用，血条才是正常数字）
+			node.player.hp = 99999.0
 		if OS.has_environment("LODT"):
 			root.mesh_lod_threshold = float(OS.get_environment("LODT"))
 		if OS.get_environment("SHADOW") == "0":
