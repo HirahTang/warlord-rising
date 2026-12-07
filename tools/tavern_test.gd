@@ -48,7 +48,7 @@ func _process(d: float) -> bool:
 		g0 = int(G.player.gold)
 		check(want == 3 * 48 + 5 * 12 and G.act_ransom_all() != "" and int(G.player.gold) == g0 + want and G.prisoners_n() == 0, "赎金贩子收走全部俘虏，得 %d 金" % want)
 		var v0: int = G.volunteers()
-		check(G.act_drinks().contains("8") and G.volunteers() == v0 + 8 and G.act_drinks().contains("已经"), "请酒：来投军的多 8 人，一月一回")
+		check(G.act_drinks().contains("8") and G.volunteers() == v0 + 8 and G.act_drinks().contains("已经"), "请酒：来投军的多 8 人，一天一回")
 		check(G.act_tavern_rumor().contains("酒肆"), "打听到消息")
 		print("失败项：", fails)
 		quit(fails)

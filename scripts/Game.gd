@@ -137,9 +137,11 @@ func new_game(sid := "") -> void:
 		"hegemon": false, "unified": false,
 		"items": DB.START_ITEMS.duplicate(), "eq": {"w1": "iron_dao", "w2": "wood_spear", "w3": "wood_shield", "w4": "", "head": "head_wrap", "armor": "", "boots": "straw_shoes", "horse": ""},
 		"squad": [], "explored": {}, "diplo": {},
-		"pos": [], "in_city": true, "army": {}, "village": "", "goods": {}, "face": [], "lead": 10,
+		"pos": [], "in_city": true, "army": {}, "village": "", "goods": {}, "face": [], "lead": 10, "troop_v": 2,
 	}
 	_make_villages()
+	_assign_fiefs()
+	_war_init()
 
 
 # ───────────── 手柄（兼容 Joy-Con 左右分开成两个设备的情况）─────────────
@@ -370,7 +372,7 @@ func faction_cities(f: String) -> Array:
 func city_gens(c: String) -> Array:
 	var out: Array = []
 	for g in gens:
-		if gens[g].city == c and gens[g].f == cities[c].f:
+		if gens[g].city == c and gens[g].f == cities[c].f and not gens[g].get("road", false):      # 正在路上的不算城里的人
 			out.append(g)
 	out.sort_custom(func(a, b): return int(gens[a].lead) > int(gens[b].lead))
 	return out
@@ -773,7 +775,7 @@ func act_train_city() -> String:
 	player.gold = int(player.gold) - 100
 	cities[c]["vet"] = minf(3.0, vet(c) + 0.35)
 	add_log(Lang.t("你在%s操练守军。") % c)
-	notices.append(Lang.t("【练兵】\n\n%s守军操练一月，如今是：%s（%.1f）。") % [c, vet_name(vet(c)), vet(c)])
+	notices.append(Lang.t("【练兵】\n\n%s守军操练两天，如今是：%s（%.1f）。") % [c, vet_name(vet(c)), vet(c)])
 	spend(2)
 	return ""
 
@@ -796,7 +798,112 @@ func level_of(xp: int) -> int:
 func _recruit(i: int, k := "") -> Dictionary:
 	if k == "":
 		k = SQUAD_PATTERN[i % SQUAD_PATTERN.size()]
-	return {"k": k, "xp": 0, "kills": 0, "name": SURNAMES[rng.randi() % SURNAMES.length()] + GIVEN[rng.randi() % GIVEN.size()]}
+	var e := {"k": k, "xp": 0, "kills": 0, "name": SURNAMES[rng.randi() % SURNAMES.length()] + GIVEN[rng.randi() % GIVEN.size()]}
+	if player.get("started", false):      # 记下是哪里人：各地有各地的看家兵种
+		var at: Vector2 = World.player_pos()
+		e["cul"] = culture_at(at.x, at.y)
+	return e
+
+
+# 一名亲兵眼下算几级：经验够升三级、却还没定走哪条路线的，停在二级等你发话
+func elv(e: Dictionary) -> int:
+	var lv := level_of(int(e.xp))
+	return lv if (lv < 3 or e.has("br")) else 2
+
+
+func ebr(e: Dictionary) -> int:
+	return int(e.get("br", 0))
+
+
+# 经验已够、等你在“部曲”里选路线的
+func pending(e: Dictionary) -> bool:
+	return level_of(int(e.xp)) >= 3 and not e.has("br")
+
+
+func pending_count(k := "") -> int:
+	var n := 0
+	for e in player.squad:
+		if pending(e) and (k == "" or str(e.k) == k):
+			n += 1
+	return n
+
+
+# 某地某兵种的谱系：{"base": [一级, 二级], "routes": [[路线键, [三级, 四级, 五级]], [..]]}
+var _tree_cache := {}
+
+func tree(cul: String, k: String) -> Dictionary:
+	if not DB.CULT_TREE.has(cul):
+		cul = "han"
+	var ck := cul + ":" + k
+	if not _tree_cache.has(ck):
+		var parts: PackedStringArray = str(DB.CULT_TREE[cul][k]).split("|")
+		var routes: Array = []
+		for i in range(1, parts.size()):
+			var kv: PackedStringArray = parts[i].split(":")
+			routes.append([kv[0], Array(kv[1].split(","))])
+		_tree_cache[ck] = {"base": Array(parts[0].split(",")), "routes": routes}
+	return _tree_cache[ck]
+
+
+func ecul(e: Dictionary) -> String:
+	var c := str(e.get("cul", "han"))
+	return c if DB.CULT_TREE.has(c) else "han"
+
+
+# 这条路线的键（a / b / c）和名字
+func route_key(cul: String, k: String, br: int) -> String:
+	return str(tree(cul, k).routes[clampi(br, 0, 1)][0])
+
+
+func route_name(cul: String, k: String, br: int) -> String:
+	return str(DB.ROUTES[k][route_key(cul, k, br)][0])
+
+
+# 给一批经验已够的亲兵定路线：br = 0 / 1，n < 0 = 这一栏所有待晋升的（先升资历老的）
+func act_promote(k: String, br: int, n := -1, cul := "") -> String:
+	var list: Array = player.squad.filter(func(e): return str(e.k) == k and pending(e) and (cul == "" or ecul(e) == cul))
+	list.sort_custom(func(a, b): return int(a.xp) > int(b.xp))
+	if list.is_empty():
+		return Lang.t("没有等着晋升的%s。") % DB.TROOPS[k]
+	var done := 0
+	var c0 := ecul(list[0])
+	for e in list:
+		if n >= 0 and done >= n:
+			break
+		e["br"] = br
+		done += 1
+	changed.emit()
+	return Lang.t("%d 名%s走【%s】路线，晋为%s。") % [done, DB.TROOPS[k], route_name(c0, k, br), troop_title(k, 3, br, c0)]
+
+
+# 某地某兵种某一级叫什么（三级起看走的是哪条路线）
+func troop_title(k: String, lv: int, br := 0, cul := "han") -> String:
+	lv = clampi(lv, 0, 5)
+	if lv == 0:
+		return str(DB.TROOP_TREE[k][0][0])
+	var t := tree(cul, k)
+	if lv <= 2:
+		return str(t.base[lv - 1])
+	return str(t.routes[clampi(br, 0, 1)][1][lv - 3])
+
+
+func troop_perk(k: String, lv: int, br := 0, cul := "han") -> String:
+	lv = clampi(lv, 0, 5)
+	if lv <= 2:
+		return str(DB.TROOP_TREE[k][lv][1])
+	return str(DB.ROUTES[k][route_key(cul, k, br)][1][lv - 3])
+
+
+# 此地的看家兵种（没有则空数组）
+func elite_here() -> Array:
+	return DB.CULT_ELITE.get(cul_here(), [])
+
+
+# 你眼下所在的地方算哪一地（在这里招的兵就是这一地的谱系）
+func cul_here() -> String:
+	var at: Vector2 = World.player_pos()
+	var c := culture_at(at.x, at.y)
+	return c if DB.CULT_TREE.has(c) else "han"
 
 
 # 名册：超出军衔上限时裁掉资历最浅的（不会自动补人）
@@ -859,6 +966,8 @@ func act_draw(n: int) -> String:
 	for i in n:
 		var e := _recruit(player.squad.size())
 		e.xp = xp
+		if level_of(xp) >= 3:
+			e["br"] = 0      # 守军里的老兵早有定型
 		player.squad.append(e)
 	add_log(Lang.t("你从%s守军抽调 %d 人随军。") % [c, n])
 	changed.emit()
@@ -879,7 +988,7 @@ func act_leave_men(n: int) -> String:
 		for j in sq.size():
 			if int(sq[j].xp) < int(sq[worst].xp):
 				worst = j
-		lv_sum += level_of(int(sq[worst].xp))
+		lv_sum += elv(sq[worst])
 		sq.remove_at(worst)
 	_merge_troops(c, n, lv_sum / n)
 	add_log(Lang.t("你留下 %d 人驻守%s。") % [n, c])
@@ -929,7 +1038,7 @@ func act_hire(k: String, n := 1) -> String:
 
 
 func soldier_rank(e: Dictionary) -> String:
-	return str(DB.TROOP_TREE[e.k][level_of(int(e.xp))][0])
+	return troop_title(str(e.k), elv(e), ebr(e), ecul(e))
 
 
 # 战后结算每个上阵亲兵：阵亡的从名册上除名（要补人得花钱再招），活下来的按各自斩获得经验
@@ -939,6 +1048,7 @@ func apply_squad(res: Array, won: bool) -> void:
 	var gone: Array = []
 	var ups: Array = []
 	var hurt := 0
+	var ready := 0      # 这一仗打完经验刚够、等你选路线的
 	for it in res:
 		var i := int(it.i)
 		if i < 0 or i >= sq.size():
@@ -951,15 +1061,18 @@ func apply_squad(res: Array, won: bool) -> void:
 				hurt += 1
 				continue
 			gone.append(i)
-			if level_of(int(e.xp)) >= 2:
+			if elv(e) >= 2:
 				add_log(Lang.t("%s%s战死。") % [soldier_rank(e), e.name])
 			continue
-		var before := level_of(int(e.xp))
+		var before := elv(e)
+		var was_pending := pending(e)
 		e.xp = int(e.xp) + 4 + int(it.kills) * 6 + (3 if won else 0) + sk("train")
 		e.kills = int(e.get("kills", 0)) + int(it.kills)
-		var after := level_of(int(e.xp))
+		var after := elv(e)
 		if after > before:
-			ups.append("%s→%s" % [e.name, DB.TROOP_TREE[e.k][after][0]])
+			ups.append("%s→%s" % [e.name, troop_title(str(e.k), after, ebr(e), ecul(e))])
+		if pending(e) and not was_pending:
+			ready += 1
 	gone.sort()
 	gone.reverse()
 	for i in gone:
@@ -970,6 +1083,8 @@ func apply_squad(res: Array, won: bool) -> void:
 		parts.append(Lang.t("阵亡 %d 人，负伤 %d 人，余 %d 人") % [gone.size(), hurt, sq.size()])
 	if not ups.is_empty():
 		parts.append(Lang.t("晋级 %d 人：%s%s") % [ups.size(), "、".join(ups.slice(0, 4)), Lang.t(" 等") if ups.size() > 4 else ""])
+	if ready > 0:
+		parts.append(Lang.t("%d 人可晋升三级——到“部曲”里选路线") % ready)
 	if not parts.is_empty():
 		squad_note = (squad_note + "；" if squad_note != "" else "") + "；".join(parts)
 
@@ -980,8 +1095,9 @@ func plv() -> int:
 	return int(player.get("lv", 1))
 
 
+# 20 级以前每级多要 50 点；之后几乎不再涨（每级只多 1 点），到 60 级升一级也就两三场仗
 func xp_need() -> int:
-	return 60 + plv() * 50
+	return 60 + mini(plv(), 20) * 50 + maxi(0, plv() - 20)
 
 
 func attr(a: String) -> int:
@@ -1033,11 +1149,11 @@ func act_skill(id: String) -> String:
 
 
 # 遣散一名某兵种某等级的随军（挑没负伤里资历最浅的）
-func act_dismiss_troop(k: String, lv: int) -> String:
+func act_dismiss_troop(k: String, lv: int, br := -1, cul := "") -> String:
 	var pick := -1
 	for i in player.squad.size():
 		var e: Dictionary = player.squad[i]
-		if str(e.k) == k and level_of(int(e.xp)) == lv and (pick < 0 or int(e.xp) < int(player.squad[pick].xp)):
+		if str(e.k) == k and elv(e) == lv and (br < 0 or lv < 3 or ebr(e) == br) and (cul == "" or ecul(e) == cul) and (pick < 0 or int(e.xp) < int(player.squad[pick].xp)):
 			pick = i
 	if pick < 0:
 		return ""
@@ -1079,7 +1195,7 @@ func pris_name(key: String) -> String:
 	var a := key.split(":")
 	if a[0] == "bandit":
 		return Lang.t("山贼")
-	return "%s·%s" % [DB.TROOPS[a[0]], DB.TROOP_TREE[a[0]][clampi(int(a[1]), 0, 5)][0]]
+	return "%s·%s" % [DB.TROOPS[a[0]], troop_title(str(a[0]), int(a[1]))]
 
 
 func pris_lv(key: String) -> int:
@@ -1240,15 +1356,41 @@ func cap_ransom(g: String) -> int:
 	return 80 + int(gens[g].war) * 4 + int(gens[g].lead) * 2
 
 
-# 把人放回去（回他原来那一家；那一家没了就流落在野）
+# 将领没有“在野”这回事：不在牢里，就得有个主家。给他找一家——旧主还在就回去，否则投邻近的、再不然投最大的一家
+# avoid：他不肯去的那一家（刚逃出来的、刚弃了的）。返回他去了哪家；天下再无别家可投时返回空
+func _settle(g: String, avoid := "") -> String:
+	gens[g]["held"] = ""
+	gens[g]["gov"] = ""
+	var from := str(gens[g].get("from", ""))
+	var to := ""
+	if from != "" and from != avoid and from != "player" and factions.has(from) and capital_of(from) != "":
+		to = from
+	if to == "" and cities.has(gens[g].city):
+		for n in adj[gens[g].city]:
+			var nf := str(cities[n].f)
+			if nf != "" and nf != avoid and nf != "player" and factions.has(nf):
+				to = nf
+				break
+	if to == "":
+		var best := -1
+		for f in factions:
+			if f == avoid or f == "player" or capital_of(f) == "":
+				continue
+			var n2: int = faction_cities(f).size()
+			if n2 > best:
+				best = n2
+				to = f
+	if to == "":
+		gens[g].f = ""
+		return ""
+	_join(g, to, capital_of(to))
+	return to
+
+
+# 把人放回去（回他原来那一家；那一家没了就另投别家）
 func _cap_send_home(g: String) -> String:
 	var from := str(gens[g].get("from", ""))
-	gens[g]["held"] = ""
-	if from != "" and factions.has(from) and not faction_cities(from).is_empty():
-		gens[g].f = from
-		gens[g].city = capital_of(from)
-	else:
-		gens[g].f = ""
+	_settle(g, str(player.f))
 	return from
 
 
@@ -1310,7 +1452,7 @@ func act_cap_recruit(g: String) -> String:
 	if not captives().has(g):
 		return ""
 	var now := year * 12 + month
-	if int(gens[g].get("tried", -9999)) == now:
+	if int(gens[g].get("tried", NEVER)) == now:
 		return Lang.t("这个月已经同%s谈过了，下个月再说。") % g
 	if comps().size() >= comp_cap():
 		return Lang.t("你身边已有 %d 位同伴，带不了更多了（魅力高了能多带）。") % comps().size()
@@ -1364,6 +1506,8 @@ func act_enlist_pris(key: String) -> String:
 		if rng.randf() < p:
 			var e := _recruit(player.squad.size(), k)
 			e.xp = int(DB.TROOP_XP[lv])
+			if lv >= 3:
+				e["br"] = 0
 			player.squad.append(e)
 			ok += 1
 	prisoners()[key] = int(prisoners()[key]) - n
@@ -1375,14 +1519,14 @@ func act_enlist_pris(key: String) -> String:
 
 # ───────────── 军饷、粮草、士气 ─────────────
 
-const WAGE := [1, 2, 3, 5, 8, 12]      # 各等级的兵每七天的饷
+const WAGE := [2, 4, 6, 10, 16, 24]      # 各等级的兵每月的饷（月初一发）
 
 func weekly_wage() -> int:
 	var w := 0.0
 	for e in player.squad:
-		w += float(WAGE[level_of(int(e.xp))]) * (1.5 if str(e.k) == "cav" else 1.0)
+		w += float(WAGE[elv(e)]) * (1.5 if str(e.k) == "cav" else 1.0)
 	for c in comps():
-		w += float(c.wage)
+		w += float(c.wage) * 2.0      # 同伴名下记的是旧时的周饷，月饷是它的两倍
 	w *= 1.0 - sk("prestige") * 0.03
 	if player.f != "" and player.f != "player":
 		w *= 0.25      # 在别人麾下：军饷大半由主公出，你只贴补一小半
@@ -1451,6 +1595,8 @@ func _upkeep(st: float) -> void:
 
 
 func _day_tick() -> void:
+	if not summon().is_empty() and pending_battle == null and World.find(int(summon().id)) == null:
+		_summon_done(int(summon().id), "void")      # 那支大军半路没了
 	if player.get("hungry", false) and grain() <= 0 and squad_size() > 0:
 		add_morale(-3)
 	else:
@@ -1466,22 +1612,212 @@ func _day_tick() -> void:
 					worst = j
 			player.squad.remove_at(worst)
 		add_log(Lang.t("士气涣散，%d 人开了小差。") % n)
-		if day_stamp() - int(player.get("desert_note", -99)) >= 7:
+		if day_stamp() - int(player.get("desert_note", NEVER)) >= 7:
 			player["desert_note"] = day_stamp()
 			notices.append(Lang.t("【军心涣散】\n\n昨夜有 %d 人开了小差。士气只有 %d。\n发足军饷、备足粮草、打几场胜仗、犒赏三军，都能把士气提上来。") % [n, morale()])
-	player["week_acc"] = int(player.get("week_acc", 0)) + 1
-	if int(player.week_acc) >= 7:
-		player.week_acc = 0
-		var w := weekly_wage()
-		if w > 0:
-			if int(player.gold) >= w:
-				player.gold = int(player.gold) - w
-				add_log(Lang.t("发饷 %d 金。") % w)
-			else:
-				var owe := w - int(player.gold)
-				player.gold = 0
-				add_morale(-12)
-				notices.append(Lang.t("【欠饷】\n\n这七天的军饷要 %d 金，还差 %d 金发不出来。士气 -12。") % [w, owe])
+
+
+# ───────────── 账目：每月的进项、出项 ─────────────
+
+# 记一笔（正为入、负为出）。只记按月来去的大项和亲手征来的税；买卖、战利品这些一次性的不记
+func book(k: String, n: int) -> void:
+	if n == 0:
+		return
+	if not player.has("book"):
+		player["book"] = {"cur": {}, "last": {}}
+	player.book.cur[k] = int(player.book.cur.get(k, 0)) + n
+
+
+func _book_roll() -> void:
+	if not player.has("book"):
+		player["book"] = {"cur": {}, "last": {}}
+	player.book["last"] = player.book.cur
+	player.book["cur"] = {}
+
+
+const BOOK_NAMES := {"tax": "城池税收", "vrent": "直辖村落田租", "fief": "封地租税", "stipend": "俸禄", "trib_in": "附属国进贡", "levy": "亲往村落征税",
+	"wage": "军饷", "gov": "太守截税募兵", "trib_out": "向宗主纳贡", "trade": "互市之利", "indem": "议和赔款", "envoy": "遣使用度", "legion": "军团军资"}
+
+func book_rows(which: String) -> Array:
+	var out: Array = []
+	var d: Dictionary = player.get("book", {}).get(which, {})
+	for k in BOOK_NAMES:
+		if int(d.get(k, 0)) != 0:
+			out.append([Lang.t(str(BOOK_NAMES[k])), int(d[k])])
+	return out
+
+
+# 每月俸禄（在人麾下时）
+func stipend() -> int:
+	if is_lord() or str(player.f) == "":
+		return 0
+	if is_gov():
+		return 100
+	return int((5 + int(player.rank) * 5) * clampf(1.0 + bond(my_lord()) / 100.0, 0.5, 2.0))
+
+
+# 太守这个月打算截多少税去募兵
+func gov_take(g: String) -> int:
+	var c := str(gens[g].get("gov", ""))
+	if not cities.has(c) or str(cities[c].f) != "player" or str(gens[g].city) != c or int(cities[c].troops) >= int(cities[c].cap):
+		return 0
+	var pr := city_pressure(c)
+	return int(city_tax(c) * (0.2 if pr < 0.8 else (0.5 if pr < 1.3 else 0.8)) * gov_zeal(g))
+
+
+# 预计的每月收支：{"inc": [[名目, 金]], "exp": [[名目, 金]], "net": 金}
+func ledger() -> Dictionary:
+	var inc: Array = []
+	var out: Array = []
+	if is_lord():
+		var cs: Array = faction_cities("player")
+		cs.sort_custom(func(a, b): return city_tax(a) > city_tax(b))
+		for c in cs:
+			inc.append([Lang.t("城池税收 · %s%s") % [c, Lang.t("（国都）") if capital_of("player") == c else ""], city_tax(c)])
+		var vr := 0
+		var vn := 0
+		for v in villages:
+			if village_f(v) == "player" and village_owner(v) == "":
+				vr += 5 + int(pros(v) * 0.3)
+				vn += 1
+		if vn > 0:
+			inc.append([Lang.t("直辖村落田租（%d 处）") % vn, vr])
+		for v in vassals("player"):
+			inc.append([Lang.t("附属国进贡 · %s") % fname(v), vassal_tribute(v)])
+		for g in my_gens():
+			if is_gov_gen(g) and gov_take(g) > 0:
+				out.append([Lang.t("太守截税募兵 · %s（%s）") % [str(gens[g].gov), g], gov_take(g)])
+		if overlord("player") != "":
+			out.append([Lang.t("向宗主%s纳贡（岁入两成）") % fname(overlord("player")), int(income() * 0.2)])
+	elif stipend() > 0:
+		inc.append([Lang.t("太守俸禄") if is_gov() else Lang.t("俸禄（%s，随与主公的交情浮动）") % rank_name(), stipend()])
+	for v in my_fiefs():
+		inc.append([Lang.t("封地租税 · %s（繁荣 %d）") % [v, pros(v)], fief_rent(v)])
+	var wc := 0.0
+	for c in comps():
+		wc += float(c.wage) * 2.0
+	wc *= 1.0 - sk("prestige") * 0.03
+	if player.f != "" and player.f != "player":
+		wc *= 0.25
+	var w := weekly_wage()
+	var wcn := mini(w, int(round(wc)))
+	if w - wcn > 0:
+		out.append([Lang.t("部曲军饷（%d 人%s）") % [squad_size(), Lang.t("，主公代出七成半") if (player.f != "" and player.f != "player") else ""], w - wcn])
+	if wcn > 0:
+		out.append([Lang.t("同伴月钱（%d 人）") % comps().size(), wcn])
+	var net := 0
+	for r in inc:
+		net += int(r[1])
+	for r in out:
+		net -= int(r[1])
+	return {"inc": inc, "exp": out, "net": net}
+
+
+# ───────────── 亲往村落征税：住在村里，一天收一天的 ─────────────
+
+# 一个村子每月攒下多少税等你来收（按月交上来的田租之外的那部分）
+func tax_month(v: String) -> int:
+	return 20 + int(pros(v) * 0.6)
+
+
+func tax_due(v: String) -> int:
+	return int(villages[v].get("due", tax_month(v))) if villages.has(v) else 0
+
+
+# 住一天能收上来多少
+func tax_rate(v: String) -> int:
+	return 12 + int(pros(v) * 0.25)
+
+
+# 这个村子的税归不归你收：你的封地；你做太守的城下面的村子；你做君主时直辖的村子。封给别的将领的不行
+func can_levy(v: String) -> bool:
+	if not villages.has(v) or str(player.f) == "" or village_f(v) != str(player.f):
+		return false
+	var o := village_owner(v)
+	if o == ME:
+		return true
+	if o != "":
+		return false
+	return is_lord() or str(player.gov) == str(villages[v].city)
+
+
+# 你名下还有多少税没收：[[村, 金]]
+func levy_list() -> Array:
+	var out: Array = []
+	for v in villages:
+		if can_levy(v) and tax_due(v) > 0:
+			out.append([v, tax_due(v)])
+	out.sort_custom(func(a, b): return int(a[1]) > int(b[1]))
+	return out
+
+
+# 收一天。force：存税收完了还硬收（横征，伤繁荣）
+func _levy_day(v: String, force: bool) -> int:
+	var due := tax_due(v)
+	var got := 0
+	if due > 0:
+		got = mini(due, tax_rate(v))
+		villages[v]["due"] = due - got
+	elif force:
+		got = int(tax_rate(v) / 2)
+		_pros_add(v, -4)
+		villages[v]["vol"] = maxi(0, int(villages[v].get("vol", 0)) - 6)
+	player.gold = int(player.gold) + got
+	book("levy", got)
+	return got
+
+
+func act_levy(force := false) -> String:
+	var v := str(player.get("village", ""))
+	if not in_village() or not can_levy(v):
+		return Lang.t("这里的税轮不到你来收。")
+	if tax_due(v) <= 0 and not force:
+		return Lang.t("%s的税已经收齐了。") % v
+	var got := _levy_day(v, force)
+	if force and tax_due(v) <= 0:
+		add_log(Lang.t("在%s加征 %d 金，百姓怨声载道（繁荣 %d）。") % [v, got, pros(v)])
+	else:
+		add_log(Lang.t("在%s征税 %d 金（还有 %d 金可收）。") % [v, got, tax_due(v)])
+	spend(1)
+	return ""
+
+
+# 一直住到收完为止（有战事、遭遇就停）
+func act_levy_all() -> String:
+	var v := str(player.get("village", ""))
+	if not in_village() or not can_levy(v):
+		return Lang.t("这里的税轮不到你来收。")
+	if tax_due(v) <= 0:
+		return Lang.t("%s的税已经收齐了。") % v
+	var days := 0
+	var sum := 0
+	while tax_due(v) > 0 and days < 30 and pending_battle == null and World.encounter == null and in_village() and can_levy(v):
+		sum += _levy_day(v, false)
+		days += 1
+		advance(1.0)
+	add_log(Lang.t("在%s住了 %d 天，征税 %d 金。") % [v, days, sum])
+	if pending_battle == null:
+		save_game()
+	changed.emit()
+	if tax_due(v) > 0:
+		return Lang.t("【征税】\n\n在【%s】住了 %d 天，收上来 %d 金。\n有事打断了，还有 %d 金没收。") % [v, days, sum, tax_due(v)]
+	return Lang.t("【征税】\n\n在【%s】住了 %d 天，收上来 %d 金，这一季的税收齐了。\n\n往后每月还会再攒下约 %d 金，最多攒三个月。") % [v, days, sum, tax_month(v)]
+
+
+# 月初发饷：发不出来士气大跌
+func _pay_wages() -> void:
+	var w := weekly_wage()
+	if w <= 0:
+		return
+	book("wage", -mini(w, int(player.gold)))
+	if int(player.gold) >= w:
+		player.gold = int(player.gold) - w
+		add_log(Lang.t("发月饷 %d 金。") % w)
+	else:
+		var owe := w - int(player.gold)
+		player.gold = 0
+		add_morale(-12)
+		notices.append(Lang.t("【欠饷】\n\n这个月的军饷要 %d 金，还差 %d 金发不出来。士气 -12。") % [w, owe])
 
 
 func day_stamp() -> int:
@@ -1496,7 +1832,7 @@ func feast_cost() -> int:
 func act_feast() -> String:
 	if int(player.gold) < feast_cost():
 		return Lang.t("军资不足（犒赏要 %d 金）。") % feast_cost()
-	if day_stamp() - int(player.get("feast_day", -99)) < 10:
+	if day_stamp() - int(player.get("feast_day", NEVER)) < 10:
 		return Lang.t("才犒赏过，过些日子再说。")
 	player.gold = int(player.gold) - feast_cost()
 	player["feast_day"] = day_stamp()
@@ -1570,7 +1906,7 @@ func act_hire_comp(nm: String) -> String:
 			comps().append(d)
 			add_log(Lang.t("%s 入了你的伙。") % nm)
 			changed.emit()
-			return Lang.t("%s收下 %d 金，抱拳道：“从今往后，听凭驱使。”\n（同伴随你上阵，每七天另支 %d 金。）") % [nm, int(d.fee), int(d.wage)]
+			return Lang.t("%s收下 %d 金，抱拳道：“从今往后，听凭驱使。”\n（同伴随你上阵，每月另支 %d 金。）") % [nm, int(d.fee), int(d.wage) * 2]
 	return ""
 
 
@@ -1580,9 +1916,8 @@ func act_dismiss_comp(nm: String) -> String:
 		return ""
 	comps().erase(c)
 	if gens.has(nm) and str(gens[nm].get("held", "")) == "comp":
-		gens[nm]["held"] = ""
-		gens[nm].f = ""
 		gens[nm].city = str(player.city)
+		_settle(nm, str(player.f))
 	changed.emit()
 	return Lang.t("%s拱了拱手，自去了。") % nm
 
@@ -1590,7 +1925,7 @@ func act_dismiss_comp(nm: String) -> String:
 # ───────────── 擂台 ─────────────
 
 func arena_done() -> bool:
-	return int(cities[player.city].get("arena_m", -1)) == year * 12 + month
+	return int(cities[player.city].get("arena_d", NEVER)) == day_stamp()      # 每座城的擂台一天摆一回
 
 
 func act_arena(n: int) -> String:
@@ -1599,7 +1934,7 @@ func act_arena(n: int) -> String:
 	if int(player.hp) < 30:
 		return Lang.t("体力不支，先休整几日吧。")
 	if arena_done():
-		return Lang.t("这个月的擂已经摆过了，下个月再来。")
+		return Lang.t("今天的擂已经摆过了，明天再来。")
 	var c := str(player.city)
 	pending_battle = {
 		"type": "arena", "att_f": str(cities[c].f), "def_f": str(player.f), "from": "", "to": c,
@@ -1615,7 +1950,7 @@ func _apply_arena(b: Dictionary, r: Dictionary) -> void:
 	player.hp = clampi(int(float(r.hp_pct) * 100.0) + sk("aid") * 5, 30, 100)
 	player.kills = int(player.kills)      # 擂台上点到为止，不算斩获
 	if int(r.winner) == int(b.player_side):
-		cities[c]["arena_m"] = year * 12 + month
+		cities[c]["arena_d"] = day_stamp()
 		player.gold = int(player.gold) + int(b.prize)
 		gain_xp(int(b.att_troops) * 15)
 		add_morale(3)
@@ -1636,7 +1971,7 @@ func merc_offer(c := "") -> Dictionary:
 	if not cities.has(c):
 		return {}
 	var stamp := year * 12 + month
-	if int(cities[c].get("merc_m", -1)) == stamp:
+	if int(cities[c].get("merc_m", NEVER)) == stamp:
 		return {}
 	var r := RandomNumberGenerator.new()
 	r.seed = hash("merc|%s|%d" % [c, stamp])
@@ -1646,7 +1981,7 @@ func merc_offer(c := "") -> Dictionary:
 	var lv := 1 + r.randi() % 3
 	var n := r.randi_range(4, 8) + int(cities[c].size) * 2
 	var each := int(hire_cost(k) * (2.0 + lv * 1.5))
-	return {"k": k, "lv": lv, "n": n, "each": each, "name": "%s·%s" % [DB.TROOPS[k], DB.TROOP_TREE[k][lv][0]]}
+	return {"k": k, "lv": lv, "n": n, "each": each, "name": "%s·%s" % [DB.TROOPS[k], troop_title(k, lv)]}
 
 
 func act_hire_mercs() -> String:
@@ -1662,6 +1997,8 @@ func act_hire_mercs() -> String:
 	for i in n:
 		var e := _recruit(player.squad.size(), str(o.k))
 		e.xp = int(DB.TROOP_XP[int(o.lv)])
+		if int(o.lv) >= 3:
+			e["br"] = 0
 		player.squad.append(e)
 	cities[player.city]["merc_m"] = year * 12 + month
 	add_log(Lang.t("你在%s的酒肆雇下 %d 名%s。") % [player.city, n, str(o.name)])
@@ -1700,9 +2037,9 @@ func act_tavern_rumor() -> String:
 # 请满座喝一轮：名声传出去，来投军的人就多
 func act_drinks() -> String:
 	var c := str(player.city)
-	var stamp := year * 12 + month
-	if int(cities[c].get("drink_m", -1)) == stamp:
-		return Lang.t("这个月你已经请过一回了。")
+	var stamp := day_stamp()
+	if int(cities[c].get("drink_m", NEVER)) == stamp:
+		return Lang.t("今天你已经请过一回了，明天再来。")
 	if int(player.gold) < 30:
 		return Lang.t("军资不足（请一轮要 30 金）。")
 	player.gold = int(player.gold) - 30
@@ -1727,7 +2064,7 @@ func squad_has_cav() -> bool:
 func act_explore() -> String:
 	var c: String = player.city
 	var now := year * 12 + month
-	if now - int(player.explored.get(c, -99)) < 6:
+	if now - int(player.explored.get(c, NEVER)) < 6:
 		return Lang.t("%s近来已寻访过，半年后再来吧。") % c
 	if int(player.hp) < 15:
 		return Lang.t("体力不支，先休整几日吧。")
@@ -1759,8 +2096,8 @@ func act_explore() -> String:
 		add_log(Lang.t("你在%s寻访，得了些钱财。") % c)
 		notices.append(Lang.t("【寻访】\n\n你在%s的%s帮人排解了一桩纠纷，\n得谢仪 %d 金。") % [c, place, g])
 	else:
-		add_log(Lang.t("你在%s寻访一月，一无所获。") % c)
-		notices.append(Lang.t("【寻访】\n\n你在%s转了一个月，一无所获。") % c)
+		add_log(Lang.t("你在%s寻访一天，一无所获。") % c)
+		notices.append(Lang.t("【寻访】\n\n你在%s转了一整天，一无所获。") % c)
 	spend(1)
 	return ""
 
@@ -1769,15 +2106,15 @@ func act_drill() -> String:
 	if squad_size() <= 0:
 		return Lang.t("你还没有亲兵可练（升至伍长后方有部曲）。")
 	if int(player.gold) < 20:
-		return Lang.t("军资不足（操练一月需 20 金）。")
+		return Lang.t("军资不足（操练一天需 20 金）。")
 	player.gold = int(player.gold) - 20
 	var ups := 0
 	for e in squad():
-		var before := level_of(int(e.xp))
+		var before := elv(e)
 		e.xp = int(e.xp) + 5
-		if level_of(int(e.xp)) > before:
+		if elv(e) > before:
 			ups += 1
-	add_log(Lang.t("你操练亲兵一月。"))
+	add_log(Lang.t("你操练亲兵一天。"))
 	notices.append(Lang.t("【操练】\n\n校场上杀声震天。亲兵每人经验 +5%s。") % (Lang.t("，%d 人晋级") % ups if ups > 0 else ""))
 	spend(1)
 	return ""
@@ -1838,16 +2175,21 @@ func act_train() -> String:
 	if gain > 0:
 		add_log(Lang.t("你苦练武艺，武力升至 %d。") % int(player.war))
 	else:
-		add_log(Lang.t("你苦练一月，未有寸进。"))
+		add_log(Lang.t("你苦练一天，未有寸进。"))
 	spend(1)
 	return ""
 
 
 # 歇一晚：一天，体力 +30（体力平时也会自己慢慢恢复，在城里、村里快得多）
 func act_rest() -> String:
-	player.hp = mini(100, int(player.hp) + 30)
+	player.hp = mini(100, int(player.hp) + rest_gain())
 	spend(1)
 	return ""
+
+
+# 歇一晚回多少体力：城里、村里有屋有床，野外扎营差些
+func rest_gain() -> int:
+	return 30 if player.get("in_city", false) else 20
 
 
 # ───────────── 大地图：行军、进城、点兵、攻城、遭遇 ─────────────
@@ -1878,11 +2220,1063 @@ func borders_cached(a: String, b: String) -> bool:
 	return _border_cache[k]
 
 
-# 这家势力的部队见了你会不会动手、它的城肯不肯放你进去
+# 这家势力的部队见了你会不会动手、它的城肯不肯放你进去：看它与你所在的一家是否交战
 func hostile(f: String) -> bool:
-	if f == "" or not factions.has(f) or player.f == "" or f == player.f or allied(f):
+	if f == "" or not factions.has(f) or f == player.f or allied(f):
 		return false
-	return borders_cached(f, str(player.f))
+	if str(player.f) == "":      # 在野：没有国仇，只有私怨——把一家得罪狠了，它见你就打、城也不放你进
+		return player.get("diplo", {}).has(f) and int(player.diplo[f].rel) <= GRUDGE
+	return at_war(f, str(player.f))
+
+
+const GRUDGE := -40      # 在野之身与一家的关系跌到这个数，就成了它的通缉之人
+
+
+# ───────────── 战与和：各家之间明着宣战、议和 ─────────────
+
+# ───────────── 游玩记录：只写在本机，供事后复盘（哪里卡、钱够不够、仗打多久） ─────────────
+
+const PLAYLOG := "user://playlog.jsonl"
+var plog_on := true
+var _plog_t0 := 0
+var _battle_t0 := 0
+
+# 记一笔：ev 是事件名，d 是附带的数。自检、AI 代打时不记。
+func plog(ev: String, d := {}) -> void:
+	if not plog_on or autopilot or save_prefix != "user://save_":
+		return
+	if _plog_t0 == 0:
+		_plog_t0 = Time.get_ticks_msec()
+	var row := {"ev": ev, "rt": (Time.get_ticks_msec() - _plog_t0) / 1000.0, "at": Time.get_datetime_string_from_system(), "y": year, "m": month, "day": snappedf(day, 0.1)}
+	for k in d:
+		row[k] = d[k]
+	var f := FileAccess.open(PLAYLOG, FileAccess.READ_WRITE) if FileAccess.file_exists(PLAYLOG) else FileAccess.open(PLAYLOG, FileAccess.WRITE)
+	if f == null:
+		return
+	f.seek_end()
+	f.store_line(JSON.stringify(row))
+	f.close()
+
+
+# 眼下的家底（每月、每场仗前后各记一次）
+func plog_state() -> Dictionary:
+	var lv := [0, 0, 0, 0, 0, 0]
+	for e in player.squad:
+		lv[elv(e)] += 1
+	return {"f": str(player.f), "status": rank_name(), "rank": int(player.rank), "plv": plv(), "gold": int(player.gold), "merit": int(player.merit),
+		"hp": int(player.hp), "squad": squad_size(), "cap": squad_cap(), "wounded": wounded_size(), "lv": lv, "morale": morale(), "wage": weekly_wage(),
+		"food_days": mini(999, food_days()), "lead": int(player.get("lead", 10)), "war": int(player.war), "cities": faction_cities(str(player.f)).size() if str(player.f) != "" else 0,
+		"income": income() if is_lord() else 0, "fiefs": my_fiefs().size(), "lord_bond": bond(my_lord()) if my_lord() != "" else 0,
+		"wars": wars_of(str(player.f)).size() if str(player.f) != "" else 0, "realms": other_factions().size(), "realm_gold": treasury(str(player.f)), "realm_troops": realm_troops(str(player.f)) if str(player.f) != "" else 0, "kills": int(player.kills),
+		"pos": [snappedf(World.player_pos().x, 0.1), snappedf(World.player_pos().y, 0.1)], "city": str(player.city)}
+
+
+const NEVER := -99999999      # “从没有过”的时间戳。公元前的年份是负数，拿 0、-1、-99 当“从没有过”会出错
+
+func mstamp() -> int:
+	return year * 12 + month
+
+
+func at_war(a: String, b: String) -> bool:
+	return a != b and factions.has(a) and factions.has(b) and factions[a].get("war", {}).has(b)
+
+
+func in_truce(a: String, b: String) -> bool:
+	return factions.has(a) and factions[a].get("truce", {}).has(b) and int(factions[a].truce[b]) > mstamp()
+
+
+# 正与哪几家交战（已亡的不算）
+func wars_of(f: String) -> Array:
+	var out: Array = []
+	if factions.has(f):
+		for o in factions[f].get("war", {}).keys():
+			if factions.has(o) and not faction_cities(o).is_empty():
+				out.append(o)
+	return out
+
+
+# 与 f 接壤的各家
+func neighbors(f: String) -> Array:
+	var out: Array = []
+	for c in faction_cities(f):
+		for n in adj[c]:
+			var o := str(cities[n].f)
+			if o != f and o != "" and factions.has(o) and not out.has(o):
+				out.append(o)
+	return out
+
+
+func _power(f: String) -> float:
+	var t := 0.0
+	for c in faction_cities(f):
+		t += float(cities[c].troops)
+	return t
+
+
+# f 对 o 的边境上，最有把握的一处进攻有几成胜算（与 plan_attack 同一把尺）
+func _war_edge(f: String, o: String) -> float:
+	var best := 0.0
+	for c in faction_cities(f):
+		var t := int(cities[c].troops)
+		if t < 100:
+			continue
+		var force := t * 0.65
+		if f != "player":      # 与 plan_attack 一样，算上府库能临阵募来的兵
+			force += minf(force, treasury(f) * 0.5 / RECRUIT_COST)
+		var pa := force * (1.0 + best_lead(city_gens(c)) / 150.0)
+		for n in adj[c]:
+			if str(cities[n].f) == o:
+				best = maxf(best, pa / (maxf(float(cities[n].troops), 6.0) * (1.0 + best_lead(city_gens(n)) / 150.0) * 1.15))
+	return best
+
+
+# ───────────── 各家的府库：城池村落的岁入养兵，有余钱就募兵、出征 ─────────────
+
+const UPKEEP := 0.22          # 每个兵每月的饷（金）
+const RECRUIT_COST := 5.0     # 募一个兵要几金（与你在城里征兵同价）
+const MARCH_COST := 0.25      # 大军开拔，每个兵要几金
+
+func treasury(f: String) -> int:
+	return int(factions[f].get("gold", 0)) if factions.has(f) else 0
+
+
+# 一家每月的岁入：与你做君主时同一把尺；地盘越大，层层克扣越多（大国不至于无限膨胀）
+func realm_income(f: String) -> int:
+	var cs := faction_cities(f)
+	var n := 0.0
+	for c in cs:
+		n += float(DB.CITY_INCOME[clampi(int(cities[c].size), 1, 3)])
+		if capital_of(f) == c:
+			n += DB.CAPITAL_INCOME
+		n += 14.0 * city_villages_n(c)
+	return int(n / (1.0 + cs.size() / 70.0))
+
+
+var _vill_n := {}
+
+func city_villages_n(c: String) -> int:
+	if _vill_n.is_empty():
+		for v in villages:
+			_vill_n[str(villages[v].city)] = int(_vill_n.get(str(villages[v].city), 0)) + 1
+	return int(_vill_n.get(c, 0))
+
+
+func realm_troops(f: String) -> int:
+	var t := 0
+	for c in faction_cities(f):
+		t += int(cities[c].troops)
+	return t
+
+
+# 每月：各家收税、发饷；发不出饷兵就散；有余钱先补前线的城，再补后方
+func _realm_economy() -> void:
+	for f in factions.keys():
+		if f == "player":
+			continue
+		var cs := faction_cities(f)
+		if cs.is_empty():
+			continue
+		var gold := treasury(f) + realm_income(f) - vassal_tribute(f) - int(realm_troops(f) * UPKEEP)      # 向你称臣的：先把贡赋交了
+		if not factions[f].has("gold"):
+			gold += 60 * cs.size()      # 开局各家都有些家底
+		if gold < 0:
+			for c in cs:      # 欠饷：各城的兵开小差
+				cities[c].troops = maxi(6, int(int(cities[c].troops) * 0.94))
+			factions[f]["gold"] = 0
+			continue
+		# 募兵：留三成家底，其余拿去招人。挨着交战敌国的城最先补，其次是挨着别家的，最后是腹地
+		var front: Array = []
+		var edge: Array = []
+		var rear: Array = []
+		for c in cs:
+			var kind := 0
+			for n in adj[c]:
+				var o := str(cities[n].f)
+				if o == f:
+					continue
+				if at_war(f, o):
+					kind = 2
+					break
+				kind = maxi(kind, 1)
+			[rear, edge, front][kind].append(c)
+		var budget := gold * 0.7
+		for c in front + edge + rear:
+			if budget < RECRUIT_COST:
+				break
+			var room := int(cities[c].cap) - int(cities[c].troops)
+			if room <= 0:
+				continue
+			var n2 := mini(room, mini(int(budget / RECRUIT_COST), 30 + int(cities[c].size) * 20))
+			_merge_troops(c, n2, 0.0)      # 新补的都是新兵
+			budget -= n2 * RECRUIT_COST
+			gold -= int(n2 * RECRUIT_COST)
+		factions[f]["gold"] = gold
+	for c in cities:      # 你的城、无主的城：照旧慢慢有人来投
+		if str(cities[c].f) == "player" or not factions.has(str(cities[c].f)):
+			var t := int(cities[c].troops)
+			if t < int(cities[c].cap):
+				_merge_troops(c, mini(int(cities[c].cap), t + 3 + int(t * 0.03)) - t, 0.0)
+
+
+# ───────────── 附属国：小国向强邻称臣 ─────────────
+
+# f 的宗主（没有则空）
+func overlord(f: String) -> String:
+	if not factions.has(f):
+		return ""
+	var o := str(factions[f].get("lord_f", ""))
+	return o if (o != "" and factions.has(o)) else ""
+
+
+func vassals(f: String) -> Array:
+	var out: Array = []
+	for v in factions:
+		if overlord(v) == f:
+			out.append(v)
+	return out
+
+
+# 两家是不是宗藩（谁是谁的附属都算）
+func bound(a: String, b: String) -> bool:
+	return overlord(a) == b or overlord(b) == a
+
+
+# v 向 o 称臣：罢兵，随宗主的战事，自己原先的仗就此停下
+func submit(v: String, o: String, quiet := false) -> void:
+	if v == o or not factions.has(v) or not factions.has(o) or overlord(o) != "":
+		return
+	make_peace(v, o, 1, true)
+	for w in vassals(v):      # 自己的附庸改投新宗主
+		factions[w]["lord_f"] = o
+	factions[v]["lord_f"] = o
+	factions[v].erase("trib")
+	factions[v]["vloy"] = 60
+	for w in wars_of(v):
+		if not at_war(o, w):
+			make_peace(v, w, 6, true)
+	for w in wars_of(o):
+		declare_war(v, w, true)
+	_border_cache.clear()
+	if quiet:
+		return
+	add_log(Lang.t("【称臣】%s向%s称臣，成为附属国。") % [fname(v), fname(o)])
+	if player.started and str(player.f) != "" and (v == str(player.f) or o == str(player.f)):
+		notices.append(Lang.t("【称臣】\n\n%s向%s称臣，成为附属国。\n\n宗藩之间互不攻伐；附属国随宗主的战事，每月向宗主纳贡。") % [fname(v), fname(o)])
+
+
+# v 脱离宗主：翻脸成仇
+func break_away(v: String, quiet := false) -> void:
+	var o := overlord(v)
+	if o == "":
+		return
+	factions[v].erase("lord_f")
+	declare_war(v, o, true)
+	if quiet:
+		return
+	add_log(Lang.t("【叛离】%s脱离%s，两家开战。") % [fname(v), fname(o)])
+	if player.started and str(player.f) != "" and (v == str(player.f) or o == str(player.f)):
+		notices.append(Lang.t("【叛离】\n\n%s不再奉%s为宗主，两家开战！") % [fname(v), fname(o)])
+
+
+# 每月：撑不住的小国向打它的强邻称臣；宗主弱了，附属国会叛
+func _vassal_month() -> void:
+	for f in factions.keys():
+		if f == "player" or not factions.has(f) or faction_cities(f).is_empty():
+			continue
+		var o := overlord(f)
+		if o != "":
+			if o != "player" and _power(f) > _power(o) * 0.8 and rng.randf() < 0.05:      # 你的附属国看忠诚，另算
+				break_away(f)
+			continue
+		if not vassals(f).is_empty() or faction_cities(f).size() > 2:
+			continue
+		for w in wars_of(f):
+			if overlord(w) != "" or not at_war(f, w) or mstamp() - int(factions[f].war[w]) < 3:
+				continue
+			if _power(w) > _power(f) * 4.0 and vassals(w).size() < 3 and rng.randf() < 0.06:
+				submit(f, w)
+				break
+
+
+# 你与附属国、宗主之间的贡赋
+func _tribute_month() -> void:
+	var o := overlord("player")
+	if o != "":
+		var pay := mini(int(player.gold), int(income() * 0.2))
+		if pay > 0:
+			player.gold = int(player.gold) - pay
+			book("trib_out", -pay)
+			add_log(Lang.t("向宗主%s纳贡 %d 金。") % [fname(o), pay])
+	var got := 0
+	for v in vassals("player"):
+		got += vassal_tribute(v)
+	if got > 0:
+		player.gold = int(player.gold) + got
+		book("trib_in", got)
+		add_log(Lang.t("附属国进贡 %d 金。") % got)
+
+
+# ───── 你的附属国：贡赋几成、忠诚几何 ─────
+
+# 贡赋占它岁入的几成（一成到十成，默认两成）
+func vassal_rate(v: String) -> float:
+	return clampf(float(factions[v].get("trib", 0.2)), 0.1, 1.0) if factions.has(v) else 0.0
+
+
+# 它每月交给你多少（不是你的附属国就是 0）
+func vassal_tribute(v: String) -> int:
+	if overlord(v) != "player":
+		return 0
+	return int(realm_income(v) * vassal_rate(v))
+
+
+func vassal_loy(v: String) -> int:
+	return int(factions[v].get("vloy", 60)) if factions.has(v) else 0
+
+
+# 忠诚每月滑向这个数：贡赋越重越低；交情好、你兵威盛则高
+func vassal_loy_target(v: String) -> int:
+	var t := 85.0 - vassal_rate(v) * 100.0 * 0.75 + int(dip(v).rel) / 4.0
+	t += clampf((_power("player") / maxf(1.0, _power(v)) - 2.0) * 4.0, -15.0, 15.0)
+	return clampi(int(t), 0, 100)
+
+
+func vassal_loy_name(n: int) -> String:
+	if n >= 70:
+		return Lang.t("恭顺")
+	if n >= 45:
+		return Lang.t("安分")
+	if n >= 25:
+		return Lang.t("怨望")
+	return Lang.t("将叛")
+
+
+# 改贡赋：每加一成，忠诚立刻掉 5；减则涨 3
+func act_vassal_rate(v: String, step: int) -> String:
+	if not is_lord() or overlord(v) != "player":
+		return Lang.t("%s并非你的附属国。") % fname(v)
+	var was := roundi(vassal_rate(v) * 10.0)
+	var now := clampi(was + step, 1, 10)
+	if now == was:
+		return ""
+	factions[v]["trib"] = now / 10.0
+	factions[v]["vloy"] = clampi(vassal_loy(v) + (-5 if now > was else 3) * absi(now - was), 0, 100)
+	add_log(Lang.t("你把%s的贡赋定为岁入的 %d 成（每月 %d 金）。") % [fname(v), now, vassal_tribute(v)])
+	changed.emit()
+	return ""
+
+
+# 讨伐自己的附属国：师出无名，天下侧目
+func act_attack_vassal(v: String) -> String:
+	if not is_lord() or overlord(v) != "player":
+		return Lang.t("%s并非你的附属国。") % fname(v)
+	factions[v].erase("lord_f")
+	declare_war("player", v, true)
+	dip(v).rel = -60
+	dip(v).pact = 0
+	for o in factions:
+		if o != v:
+			_rel_add(o, -10)
+	for w in vassals("player"):      # 别的附属国兔死狐悲
+		factions[w]["vloy"] = maxi(0, vassal_loy(w) - 15)
+	for g in my_gens():
+		if trait_of(g) == "loyal":
+			gens[g]["loy"] = maxi(0, int(gens[g].get("loy", 50)) - 4)
+	add_log(Lang.t("你废了与%s的宗藩之约，发兵讨伐。") % fname(v))
+	changed.emit()
+	return Lang.t("【讨伐】\n\n你废了与%s的宗藩之约，向它宣战！\n\n各家对你的观感都差了一截；其余附属国人人自危（忠诚 -15）。") % fname(v)
+
+
+# 每月：附属国的忠诚朝底线挪两步；太低就叛
+func _vassal_loy_month() -> void:
+	for v in vassals("player"):
+		var loy := vassal_loy(v)
+		var t := vassal_loy_target(v)
+		loy += clampi(t - loy, -2, 2)
+		factions[v]["vloy"] = loy
+		if loy < 25 and rng.randf() < 0.12 + (25 - loy) / 100.0:
+			break_away(v)
+		elif loy < 30 and t < 30 and int(factions[v].get("vwarn", NEVER)) + 6 <= mstamp():
+			factions[v]["vwarn"] = mstamp()
+			notices.append(Lang.t("【附属国离心】\n\n%s对你日渐不满（忠诚 %d·%s），再这样下去就要叛了。\n\n到“外交”里减些贡赋、送几次礼，或者干脆发兵讨伐。") % [fname(v), loy, vassal_loy_name(loy)])
+
+
+# 君主：向一家称臣
+func act_submit(f: String) -> String:
+	if not is_lord() or not factions.has(f) or f == "player":
+		return Lang.t("无从称臣。")
+	if overlord("player") != "":
+		return Lang.t("你已奉%s为宗主。") % fname(overlord("player"))
+	if overlord(f) != "":
+		return Lang.t("%s自己也是别家的附属国，受不起你的降表。") % fname(f)
+	if _power(f) < _power("player") * 0.8:
+		return Lang.t("%s的兵马还不如你，不敢受你的降表。") % fname(f)
+	submit("player", f, true)
+	dip(f).rel = maxi(int(dip(f).rel), 30)
+	dip(f).pact = 0
+	add_log(Lang.t("你向%s称臣，成为附属国。") % fname(f))
+	changed.emit()
+	return Lang.t("【称臣】\n\n你向%s递了降表，从此奉它为宗主。\n\n好处：它不再打你，它的城放你进，敌军来犯时接壤的宗主可能发兵来救；你原先的仗都停了。\n代价：每月两成岁入作贡；它与谁开战，你也跟着开战；不能与它为敌。\n\n羽翼丰满之后，可以在“外交”里脱离宗主——那就是翻脸开战。") % fname(f)
+
+
+func act_break_away() -> String:
+	var o := overlord("player")
+	if not is_lord() or o == "":
+		return Lang.t("你并无宗主。")
+	break_away("player", true)
+	dip(o).rel = -60
+	for g in my_gens():
+		if trait_of(g) == "loyal":
+			gens[g]["loy"] = maxi(0, int(gens[g].get("loy", 50)) - 6)
+	add_log(Lang.t("你脱离%s，重新自立。") % fname(o))
+	changed.emit()
+	return Lang.t("【叛离】\n\n你不再奉%s为宗主，两家开战！") % fname(o)
+
+
+# 一家没了（或重新立旗之前）：各家账上与它有关的战和、宗藩都抹掉
+func _forget_faction(f: String) -> void:
+	for o in factions:
+		for k in ["war", "truce"]:
+			if factions[o].has(k):
+				factions[o][k].erase(f)
+		if str(factions[o].get("lord_f", "")) == f:
+			factions[o].erase("lord_f")
+	factions.erase(f)
+
+
+func declare_war(a: String, b: String, quiet := false) -> void:
+	if a == b or not factions.has(a) or not factions.has(b) or at_war(a, b) or bound(a, b):
+		return
+	for pr in [[a, b], [b, a]]:
+		if not factions[pr[0]].has("war"):
+			factions[pr[0]]["war"] = {}
+		factions[pr[0]].war[pr[1]] = mstamp()
+		if factions[pr[0]].has("truce"):
+			factions[pr[0]].truce.erase(pr[1])
+	if (a == "player" or b == "player") and player.has("diplo"):      # 盟约随之作废
+		var o := b if a == "player" else a
+		if player.diplo.has(o):
+			player.diplo[o].pact = 0
+			player.diplo[o]["trade"] = 0
+	for pr2 in [[a, b], [b, a]]:      # 附属国跟着宗主开战
+		for v in vassals(str(pr2[0])):
+			declare_war(v, str(pr2[1]), true)
+	_border_cache.clear()
+	if quiet:
+		return
+	add_log(Lang.t("【宣战】%s向%s宣战。") % [fname(a), fname(b)])
+	if player.started and str(player.f) != "" and (a == str(player.f) or b == str(player.f)):
+		var foe := b if a == str(player.f) else a
+		notices.append(Lang.t("【宣战】\n\n%s向%s宣战！\n\n从此%s的城池、兵马都是敌人：遇上了就是一仗，它的城也不再放你进去。") % [fname(a), fname(b), fname(foe)])
+
+
+func make_peace(a: String, b: String, months := 12, quiet := false) -> void:
+	if not at_war(a, b):
+		return
+	for pr in [[a, b], [b, a]]:
+		factions[pr[0]].war.erase(pr[1])
+		if not factions[pr[0]].has("truce"):
+			factions[pr[0]]["truce"] = {}
+		factions[pr[0]].truce[pr[1]] = mstamp() + months
+	for p in World.parties.duplicate():      # 已在路上的大军收兵
+		if p.kind == "army" and ((str(p.f) == a and str(cities[str(p.b.to)].f) == b) or (str(p.f) == b and str(cities[str(p.b.to)].f) == a)):
+			_army_home(p)
+			World.remove(p)
+	for pr3 in [[a, b], [b, a]]:      # 附属国跟着宗主罢兵
+		for v in vassals(str(pr3[0])):
+			make_peace(v, str(pr3[1]), months, true)
+	_border_cache.clear()
+	if quiet:
+		return
+	add_log(Lang.t("【罢兵】%s与%s议和，停战 %d 个月。") % [fname(a), fname(b), months])
+	if player.started and str(player.f) != "" and (a == str(player.f) or b == str(player.f)):
+		notices.append(Lang.t("【罢兵】\n\n%s与%s议和，停战 %d 个月。\n\n停战期内两家互不攻伐。") % [fname(a), fname(b), months])
+
+
+# 开局：各家都与一个邻国交着兵，天下才动得起来
+func _war_init() -> void:
+	var fs: Array = factions.keys()
+	fs.sort()
+	for f in fs:
+		if f == "player" or not wars_of(f).is_empty():
+			continue
+		var nb := neighbors(f)
+		if nb.is_empty():
+			continue
+		nb.sort()
+		declare_war(f, str(nb[rng.randi() % nb.size()]), true)
+
+
+# 每月：打久了的议和，闲着的挑一个打得过的邻国开战
+func _war_month() -> void:
+	for f in factions.keys():
+		if f == "player" or not factions.has(f) or faction_cities(f).is_empty():
+			continue
+		for o in factions[f].get("war", {}).keys():      # 对头已亡：这一页翻过去
+			if not factions.has(o) or faction_cities(o).is_empty():
+				factions[f].war.erase(o)
+		var ws := wars_of(f)
+		for o in ws:
+			if o == "player" or f > o:      # 每一对只掷一次；与你的战事要你自己去谈
+				continue
+			if not at_war(f, o) or overlord(f) != "" or overlord(o) != "":
+				continue      # 这一轮里已经跟着别家罢了兵；附属国的战和由宗主定
+			var months := mstamp() - int(factions[f].war[o])
+			# 谁也啃不动谁了就罢兵；还有便宜可占的接着打
+			if months < 8:
+				continue
+			var roll := rng.randf()
+			if roll < 0.03 or (roll < 0.25 and _war_edge(f, o) < 0.95 and _war_edge(o, f) < 0.95):
+				make_peace(f, o)
+		ws = wars_of(f)
+		if overlord(f) != "":
+			continue      # 附属国的战和由宗主定
+		var nc := faction_cities(f).size()
+		var idle: bool = ws.is_empty()      # 四境无事的一家坐不住：很快会找个邻国开战，胜算差些也肯打
+		if ws.size() >= (2 if nc < 4 else (3 if nc < 10 else 4)) or rng.randf() > (0.6 if idle else 0.25):
+			continue
+		var best := ""
+		var best_r := 0.75 if idle else 1.0
+		for o in neighbors(f):
+			if at_war(f, o) or in_truce(f, o) or bound(f, o) or (o == "player" and allied(f)):
+				continue
+			var r := _war_edge(f, o)      # 挑边境上最有便宜可占的一家
+			if o == "player" and player.has("diplo") and player.diplo.has(f):
+				r *= clampf(1.0 - int(player.diplo[f].rel) / 120.0, 0.4, 1.6)      # 交情好的不轻易翻脸
+			if r > best_r:
+				best_r = r
+				best = o
+		if best != "":
+			declare_war(f, best)
+
+
+# 这一家与你（你所在的一家）眼下是什么关系：[说法, 颜色]
+func stance(f: String) -> Array:
+	var mine := str(player.f)
+	if not player.started:
+		return [Lang.t("—"), Color("#b8ad98")]
+	if mine == "":      # 在野：只有私怨
+		var rv := int(player.get("diplo", {}).get(f, {}).get("rel", 0))
+		if rv <= GRUDGE:
+			return [Lang.t("通缉 %d") % rv, Color("#ff8a7a")]
+		return [(Lang.t("%s %d") % [rel_name(rv), rv]) if rv != 0 else Lang.t("—"), Color("#ffb0a0") if rv < 0 else Color("#b8ad98")]
+	if f == mine:
+		return [Lang.t("本家"), Color("#ffd98a")]
+	if overlord(mine) == f:
+		return [Lang.t("宗主"), Color("#8ad8ff")]
+	if overlord(f) == mine:
+		return [Lang.t("附属国"), Color("#8ad8ff")]
+	if at_war(f, mine):
+		return [Lang.t("⚔ 交战 %d 月") % (mstamp() - int(factions[mine].war[f])), Color("#ff8a7a")]
+	if allied(f):
+		return [Lang.t("盟友"), Color("#8ad8ff")]
+	if in_truce(f, mine):
+		return [Lang.t("停战 余 %d 月") % (int(factions[mine].truce[f]) - mstamp()), Color("#b8e6a0")]
+	return [Lang.t("和平"), Color("#e8e0d0")]
+
+
+# 与你有过交道的人：交情不为零的，外加你的主公；深的在前
+func known_people() -> Array:
+	var out: Array = []
+	for g in player.get("rel", {}).keys():
+		if gens.has(g) and bond(g) != 0:
+			out.append(g)
+	var ld := my_lord()
+	if gens.has(ld) and not out.has(ld):
+		out.append(ld)
+	out.sort_custom(func(a, b): return bond(a) > bond(b) if bond(a) != bond(b) else a < b)
+	return out
+
+
+# 在人麾下：劝主公向一家邻国开战。交情深、边境上有便宜可占，主公才听得进
+func urge_chance(f: String) -> float:
+	var mine := str(player.f)
+	if my_lord() == "" or not factions.has(f) or at_war(mine, f) or bound(mine, f):
+		return 0.0
+	var p := 0.25 + bond(my_lord()) / 100.0 + clampf((_war_edge(mine, f) - 0.8) * 0.5, -0.3, 0.4)
+	if in_truce(mine, f):
+		p -= 0.4
+	if wars_of(mine).is_empty():
+		p += 0.2      # 正闲着
+	return clampf(p + int(player.rank) * 0.03, 0.02, 0.95)
+
+
+func act_urge_war(f: String) -> String:
+	var ld := my_lord()
+	var mine := str(player.f)
+	if ld == "" or not factions.has(f) or at_war(mine, f) or bound(mine, f):
+		return Lang.t("无从进言。")
+	if int(player.get("urge_m", NEVER)) == mstamp():
+		return Lang.t("这个月已经进过言了，%s不耐烦再听。下个月再说。") % ld
+	player["urge_m"] = mstamp()
+	if rng.randf() < urge_chance(f):
+		declare_war(mine, f)
+		bond_add(ld, 2)
+		changed.emit()
+		return Lang.t("【进言】\n\n你力陈%s可伐。%s沉吟片刻，拍案道：“就依你！”\n\n%s向%s宣战。去请战，或等主公点将。") % [fname(f), ld, fname(mine), fname(f)]
+	bond_add(ld, -2)
+	changed.emit()
+	return Lang.t("【进言】\n\n你力陈%s可伐，%s摆摆手：“时机未到，不必多言。”\n\n（交情深些、边境上兵力占优时更容易说动；一个月只能进言一次。）") % [fname(f), ld]
+
+
+# 君主：向一家宣战
+func act_declare(f: String) -> String:
+	if not is_lord() or not factions.has(f) or f == "player":
+		return Lang.t("无从宣战。")
+	if at_war("player", f):
+		return Lang.t("两家已在交战。")
+	if allied(f):
+		return Lang.t("%s是盟友。要打，须先毁约。") % fname(f)
+	var broke := in_truce("player", f)
+	declare_war("player", f, true)
+	_rel_add(f, -40)
+	if broke:      # 停战期内翻脸：天下人都看着
+		for o in factions:
+			if o != f:
+				_rel_add(o, -10)
+	add_log(Lang.t("你向%s宣战。") % fname(f))
+	changed.emit()
+	return Lang.t("【宣战】\n\n你向%s宣战！%s") % [fname(f), Lang.t("\n\n停战之约墨迹未干就翻了脸，各家对你的观感都差了一截。") if broke else ""]
+
+
+# 议和时一方赔给另一方的数：看两家里小的那家有几座城
+func indemnity(f: String) -> int:
+	return 100 + 60 * mini(faction_cities("player").size(), faction_cities(f).size())
+
+
+# term：0 白和；1 你赔款求和；-1 要它赔款
+func peace_chance(f: String, term := 0) -> float:
+	if not at_war("player", f):
+		return 0.0
+	var months := mstamp() - int(factions["player"].war[f])
+	var p := 0.15 + int(dip(f).rel) / 200.0 + minf(0.3, months * 0.02)
+	var r := _power("player") / maxf(1.0, _power(f))
+	p += clampf((r - 1.0) * 0.25, -0.25, 0.35)      # 你强它肯和，你弱它不肯罢手
+	if wars_of(f).size() >= 2:
+		p += 0.2                                    # 它腹背受敌
+	if term > 0:
+		p += 0.35
+	elif term < 0:
+		p -= 0.3
+	return clampf(p, 0.03 if term >= 0 else 0.0, 0.95 if term > 0 else 0.9)
+
+
+# 君主：遣使议和
+func act_peace(f: String, term := 0) -> String:
+	if not is_lord() or not at_war("player", f):
+		return Lang.t("两家并未交战。")
+	var d := dip(f)
+	if int(d.cool) > 0:
+		return Lang.t("%s刚回绝过你，%d 个月后再议。") % [fname(f), int(d.cool)]
+	var pay := indemnity(f)
+	if term > 0 and int(player.gold) < pay:
+		return Lang.t("府库不足 %d 金。") % pay
+	if rng.randf() < peace_chance(f, term):
+		make_peace("player", f, 12, true)
+		d.rel = maxi(int(d.rel), -10)
+		var extra := ""
+		if term > 0:
+			player.gold = int(player.gold) - pay
+			factions[f]["gold"] = treasury(f) + pay
+			book("indem", -pay)
+			extra = Lang.t("\n你赔了 %d 金。") % pay
+		elif term < 0:
+			var got := mini(pay, maxi(pay / 2, treasury(f)))
+			factions[f]["gold"] = maxi(0, treasury(f) - got)
+			player.gold = int(player.gold) + got
+			book("indem", got)
+			extra = Lang.t("\n它赔了你 %d 金。") % got
+		add_log(Lang.t("你与%s议和，停战十二个月。") % fname(f))
+		changed.emit()
+		return Lang.t("【罢兵】\n\n%s答应议和，停战 12 个月。\n\n停战期内两家互不攻伐；期满后各凭本事。") % fname(f) + extra
+	d.cool = 3
+	if term < 0:
+		d.rel = maxi(-100, int(d.rel) - 5)
+	changed.emit()
+	return Lang.t("%s回绝了你的议和之请。\n\n（打几场胜仗、送几次礼，或等它别处也起了战事再谈。）") % fname(f)
+
+
+# ───── 互市：两家通商，各得其利 ─────
+
+const TRADE_MONTHS := 24
+
+func trading(f: String) -> bool:
+	return player.f == "player" and factions.has(f) and int(player.get("diplo", {}).get(f, {}).get("trade", 0)) > 0
+
+
+func trade_gain(f: String) -> int:
+	return 10 + 8 * mini(faction_cities("player").size(), faction_cities(f).size())
+
+
+func trade_chance(f: String) -> float:
+	if at_war("player", f):
+		return 0.0
+	var p := 0.45 + int(dip(f).rel) / 120.0
+	if borders(f, "player"):
+		p += 0.1      # 接壤的商路近
+	if allied(f):
+		p += 0.3
+	return clampf(p, 0.05, 0.95)
+
+
+func act_trade_pact(f: String) -> String:
+	if not is_lord() or not factions.has(f) or at_war("player", f):
+		return Lang.t("无从遣使。")
+	var d := dip(f)
+	if int(d.get("ask", 0)) > 0:
+		return Lang.t("%s刚回绝过你，%d 个月后再议。") % [fname(f), int(d.ask)]
+	if rng.randf() < trade_chance(f):
+		d["trade"] = TRADE_MONTHS
+		_rel_add(f, 5)
+		add_log(Lang.t("你与%s开了互市，为期两年。") % fname(f))
+		changed.emit()
+		return Lang.t("【互市】\n\n%s答应开关通商，为期 %d 个月。\n\n每月得利 %d 金（看两家里小的那家有几座城），关系也会慢慢走近；\n两家一旦开战，互市即止。") % [fname(f), TRADE_MONTHS, trade_gain(f)]
+	d["ask"] = 2
+	changed.emit()
+	return Lang.t("%s无意与你通商。\n\n（关系好些再谈。）") % fname(f)
+
+
+# 每月：互市进账，到期知会
+func _trade_month() -> void:
+	var got := 0
+	for f in player.get("diplo", {}).keys():
+		var d: Dictionary = player.diplo[f]
+		d["ask"] = maxi(0, int(d.get("ask", 0)) - 1)
+		if int(d.get("trade", 0)) <= 0 or not factions.has(f) or faction_cities(f).is_empty():
+			continue
+		got += trade_gain(f)
+		d.trade = int(d.trade) - 1
+		if int(d.rel) < 50:
+			d.rel = int(d.rel) + 1
+		if int(d.trade) == 0:
+			add_log(Lang.t("与%s的互市期满。") % fname(f))
+	if got > 0:
+		player.gold = int(player.gold) + got
+		book("trade", got)
+		add_log(Lang.t("互市得利 %d 金。") % got)
+
+
+# ───── 邀盟友共伐 ─────
+
+# f 这个盟友可以邀来一起打的：你的敌人里，它还没开战、也不是它宗藩的
+func call_targets(f: String) -> Array:
+	var out: Array = []
+	if not allied(f) or overlord(f) != "":
+		return out
+	for t in wars_of("player"):
+		if t != f and not at_war(f, t) and not bound(f, t):
+			out.append(t)
+	return out
+
+
+func call_chance(f: String, t: String) -> float:
+	var p := 0.25 + int(dip(f).rel) / 200.0 + clampf((_war_edge(f, t) - 0.8) * 0.5, -0.3, 0.35)
+	p += 0.15 if borders(f, t) else -0.2      # 够不着的不愿空担一个名
+	if wars_of(f).size() >= 2:
+		p -= 0.2
+	if in_truce(f, t):
+		p -= 0.25
+	return clampf(p, 0.02, 0.9)
+
+
+func act_call_ally(f: String, t: String) -> String:
+	if not is_lord() or not call_targets(f).has(t):
+		return Lang.t("无从相邀。")
+	var d := dip(f)
+	if int(d.get("ask", 0)) > 0:
+		return Lang.t("%s刚回绝过你，%d 个月后再议。") % [fname(f), int(d.ask)]
+	if rng.randf() < call_chance(f, t):
+		declare_war(f, t, true)
+		_rel_add(f, 5)
+		add_log(Lang.t("【共伐】%s应你之邀，向%s宣战。") % [fname(f), fname(t)])
+		changed.emit()
+		return Lang.t("【共伐】\n\n%s应你之邀，向%s宣战！\n\n它自己拿主意怎么打；%s从此两面受敌。") % [fname(f), fname(t), fname(t)]
+	d["ask"] = 3
+	changed.emit()
+	return Lang.t("%s推说兵马未齐，不肯出兵打%s。\n\n（它与对方接壤、边境上占优、手头没有别的仗时更容易答应。）") % [fname(f), fname(t)]
+
+
+# ───── 劝降：要一家向你称臣 ─────
+
+func vassal_chance(f: String) -> float:
+	if not factions.has(f) or overlord(f) != "" or overlord("player") != "" or not vassals(f).is_empty():
+		return 0.0
+	var r := _power("player") / maxf(1.0, _power(f))
+	if r < 2.0:
+		return 0.0
+	var p := (r - 2.0) * 0.12 + int(dip(f).rel) / 300.0
+	if at_war("player", f):
+		p += 0.15 + minf(0.2, (mstamp() - int(factions["player"].war[f])) * 0.02)      # 兵临城下才低得下头
+	elif not borders(f, "player"):
+		p -= 0.2
+	if faction_cities(f).size() <= 2:
+		p += 0.1
+	if vassals("player").size() >= 3:
+		p -= 0.2
+	return clampf(p, 0.0, 0.85)
+
+
+func act_demand_vassal(f: String) -> String:
+	if not is_lord() or vassal_chance(f) <= 0.0:
+		return Lang.t("%s不会向你低头。") % fname(f)
+	var d := dip(f)
+	if int(d.get("ask", 0)) > 0:
+		return Lang.t("%s刚回绝过你，%d 个月后再议。") % [fname(f), int(d.ask)]
+	if rng.randf() < vassal_chance(f):
+		submit(f, "player", true)
+		d.rel = maxi(int(d.rel), 20)
+		d.pact = 0
+		add_log(Lang.t("【称臣】%s向你称臣，成为附属国。") % fname(f))
+		changed.emit()
+		return Lang.t("【称臣】\n\n%s递来降表，奉你为宗主！\n\n它每月拿岁入的两成进贡，随你的战事出兵；宗藩之间互不攻伐。\n你若弱下去，它会叛。") % fname(f)
+	d["ask"] = 4
+	_rel_add(f, -10)
+	changed.emit()
+	return Lang.t("%s的君臣怒斥来使，把劝降书掷还。\n\n（兵力压过它越多、打得它越久越容易成。）") % fname(f)
+
+
+# ───── 离间：挑动两家开战 ─────
+
+const DISCORD_COST := 150
+
+# f 的邻国里，可以挑它去打的
+func discord_targets(f: String) -> Array:
+	var out: Array = []
+	if not factions.has(f) or overlord(f) != "":
+		return out
+	for o in neighbors(f):
+		if o != "player" and not at_war(f, o) and not bound(f, o) and not in_truce(f, o):
+			out.append(o)
+	return out
+
+
+func discord_chance(f: String, o: String) -> float:
+	var p := 0.3 + clampf((_war_edge(f, o) - 0.7) * 0.4, -0.2, 0.3)
+	if wars_of(f).is_empty():
+		p += 0.1
+	elif wars_of(f).size() >= 2:
+		p -= 0.15
+	return clampf(p, 0.05, 0.75)
+
+
+func act_discord(f: String, o: String) -> String:
+	if not is_lord() or not discord_targets(f).has(o):
+		return Lang.t("无从下手。")
+	if int(player.get("discord_m", NEVER)) == mstamp():
+		return Lang.t("细作这个月已经派出去过了，下个月再说。")
+	if int(player.gold) < DISCORD_COST:
+		return Lang.t("府库不足 %d 金。") % DISCORD_COST
+	player.gold = int(player.gold) - DISCORD_COST
+	book("envoy", -DISCORD_COST)
+	player["discord_m"] = mstamp()
+	if rng.randf() < discord_chance(f, o):
+		declare_war(f, o, true)
+		add_log(Lang.t("【离间】流言四起，%s向%s宣战。") % [fname(f), fname(o)])
+		changed.emit()
+		return Lang.t("【离间】\n\n细作散布流言、伪造书信，%s果然中计，向%s宣战！") % [fname(f), fname(o)]
+	var caught := rng.randf() < 0.5
+	if caught:
+		_rel_add(f, -20)
+		_rel_add(o, -10)
+	changed.emit()
+	return Lang.t("【离间】\n\n%s没有上当。") % fname(f) + (Lang.t("\n细作还被拿住了，供出是你主使——两家对你的观感都差了。") if caught else Lang.t("\n好在细作全身而退，没人知道是谁的手笔。"))
+
+
+# ───── 别家主动来使：求和、求盟、请互市、勒索 ─────
+
+func offers() -> Array:
+	if not player.has("offers"):
+		player["offers"] = []
+	return player.offers
+
+
+func _set_truce(a: String, b: String, months: int) -> void:
+	for pr in [[a, b], [b, a]]:
+		if not factions[pr[0]].has("truce"):
+			factions[pr[0]]["truce"] = {}
+		factions[pr[0]].truce[pr[1]] = mstamp() + months
+
+
+# 每月：至多来一拨使者
+func _diplo_offers() -> void:
+	if not is_lord() or autopilot or not offers().is_empty():
+		return
+	var fs: Array = other_factions()
+	fs.shuffle()
+	for f in fs:
+		var d := dip(f)
+		if overlord(f) != "" or bound("player", f) or int(d.get("sent", NEVER)) + 6 > mstamp():
+			continue
+		var o := {}
+		if at_war("player", f):
+			var months := mstamp() - int(factions["player"].war[f])
+			var pc := peace_chance(f)
+			if months >= 4 and pc >= 0.55 and rng.randf() < 0.3:
+				o = {"kind": "peace", "f": f, "gold": (mini(indemnity(f), maxi(indemnity(f) / 2, treasury(f))) if pc >= 0.75 else 0)}
+		elif not allied(f):
+			var strong: bool = _power(f) > _power("player") * 2.5 and borders(f, "player") and not in_truce("player", f)
+			if strong and int(d.rel) < 10 and _war_edge(f, "player") > 1.2 and rng.randf() < 0.1:
+				o = {"kind": "demand", "f": f, "gold": clampi(income() * 2, 100, maxi(100, int(player.gold)))}
+			elif int(d.rel) >= 30 and int(d.cool) <= 0 and ally_chance(f) >= 0.6 and rng.randf() < 0.15:
+				o = {"kind": "ally", "f": f}
+			elif int(d.rel) >= 15 and not trading(f) and rng.randf() < 0.1:
+				o = {"kind": "trade", "f": f}
+		elif not trading(f) and rng.randf() < 0.1:
+			o = {"kind": "trade", "f": f}
+		if not o.is_empty():
+			d["sent"] = mstamp()
+			offers().append(o)
+			add_log(Lang.t("%s的使者到了。") % fname(f))
+			return
+
+
+func offer_valid(o: Dictionary) -> bool:
+	if str(o.kind) == "legion":
+		var lg := my_legion(int(o.id))
+		return not lg.is_empty() and _legion_army("player", lg) == null and at_war("player", str(lg.foe))
+	var f := str(o.f)
+	if not is_lord() or not factions.has(f) or faction_cities(f).is_empty():
+		return false
+	match str(o.kind):
+		"peace":
+			return at_war("player", f)
+		"demand", "ally":
+			return not at_war("player", f) and not allied(f)
+		"trade":
+			return not at_war("player", f) and not trading(f)
+	return false
+
+
+func offer_text(o: Dictionary) -> String:
+	if str(o.kind) == "legion":
+		var lg := my_legion(int(o.id))
+		return Lang.t("【军团上书·请饷】\n\n%s自%s上书：“臣欲进兵%s，%s。军中现有 %d 金，尚缺 %d 金，伏乞拨给。”\n\n（你府库现有 %d 金。）") % [str(lg.leader), str(lg.base), str(o.to),
+			Lang.t("需开拔之资，并添募新兵 %d 人方有胜算") % int(o.levy) if int(o.levy) > 0 else Lang.t("兵已够用，只缺开拔之资"), int(lg.gold), int(o.gold), int(player.gold)]
+	var f := str(o.f)
+	match str(o.kind):
+		"peace":
+			return Lang.t("【来使·求和】\n\n%s遣使前来：“两家交兵日久，生灵涂炭，愿就此罢兵，停战一年。”") % fname(f) + (Lang.t("\n并愿奉上 %d 金，以表诚意。") % int(o.gold) if int(o.gold) > 0 else "")
+		"ally":
+			return Lang.t("【来使·求盟】\n\n%s遣使前来：“愿与贵国结为盟好，为期两年，互不侵犯，有难相救。”") % fname(f)
+		"trade":
+			return Lang.t("【来使·互市】\n\n%s遣使前来：“愿与贵国开关通商，为期两年。”\n\n每月可得利 %d 金。") % [fname(f), trade_gain(f)]
+		"demand":
+			return Lang.t("【来使·勒索】\n\n%s的使者昂然上殿：“我主带甲十万。贵国奉上 %d 金，可保半年无事；不然，兵戎相见！”\n\n（你府库现有 %d 金。）") % [fname(f), int(o.gold), int(player.gold)]
+	return ""
+
+
+func offer_labels(o: Dictionary) -> Array:
+	match str(o.kind):
+		"legion":
+			return [Lang.t("准：拨 %d 金") % int(o.gold), Lang.t("不准")]
+		"peace":
+			return [Lang.t("准和"), Lang.t("回绝：接着打")]
+		"ally":
+			return [Lang.t("结盟"), Lang.t("婉拒")]
+		"trade":
+			return [Lang.t("准其互市"), Lang.t("婉拒")]
+	return [Lang.t("忍辱纳金"), Lang.t("斥退来使")]
+
+
+func answer_offer(yes: bool) -> String:
+	if offers().is_empty():
+		return ""
+	var o: Dictionary = offers().pop_front()
+	var f := str(o.f)
+	if not offer_valid(o):
+		return ""
+	if str(o.kind) == "legion":
+		var lg := my_legion(int(o.id))
+		changed.emit.call_deferred()
+		if yes and int(player.gold) >= int(o.gold):
+			act_legion_fund(int(o.id), int(o.gold))
+			lg["asked"] = -99
+			return Lang.t("你拨给%s %d 金。%s领命，不日进兵。") % [legion_name(lg), int(o.gold), str(lg.leader)]
+		if gens.has(str(lg.leader)):
+			gens[lg.leader]["loy"] = clampi(int(gens[lg.leader].get("loy", 50)) - 2, 0, 100)
+		return (Lang.t("府库拿不出 %d 金，") % int(o.gold) if yes else Lang.t("你驳回了请饷，")) + Lang.t("%s只得按兵不动（忠诚 -2）。") % str(lg.leader)
+	var d := dip(f)
+	changed.emit.call_deferred()
+	match str(o.kind):
+		"peace":
+			if not yes:
+				d.cool = 3
+				return Lang.t("你回绝了%s的求和，战事继续。") % fname(f)
+			make_peace("player", f, 12, true)
+			d.rel = maxi(int(d.rel), -10)
+			var got := mini(int(o.gold), treasury(f) + int(o.gold) / 2)
+			if got > 0:
+				factions[f]["gold"] = maxi(0, treasury(f) - got)
+				player.gold = int(player.gold) + got
+				book("indem", got)
+			add_log(Lang.t("你与%s议和，停战十二个月。") % fname(f))
+			return Lang.t("【罢兵】\n\n你准了%s的求和，停战 12 个月。") % fname(f) + (Lang.t("\n它赔了你 %d 金。") % got if got > 0 else "")
+		"ally":
+			if not yes:
+				_rel_add(f, -5)
+				return ""
+			d.pact = PACT_MONTHS
+			d.rel = maxi(int(d.rel), 40)
+			add_log(Lang.t("你与%s%s，为期两年。") % [fname(f), Lang.t("结盟")])
+			return Lang.t("【盟约】\n\n你与%s结盟，为期 %d 个月。\n\n盟约期内两家互不侵犯；\n敌军来犯你与盟友接壤的城池时，盟友可能发兵相助。") % [fname(f), PACT_MONTHS]
+		"trade":
+			if not yes:
+				return ""
+			d["trade"] = TRADE_MONTHS
+			_rel_add(f, 5)
+			add_log(Lang.t("你与%s开了互市，为期两年。") % fname(f))
+			return ""
+		"demand":
+			if yes:
+				var pay := mini(int(o.gold), int(player.gold))
+				player.gold = int(player.gold) - pay
+				factions[f]["gold"] = treasury(f) + pay
+				book("indem", -pay)
+				_set_truce("player", f, 6)
+				for g in my_gens():
+					if trait_of(g) == "proud":
+						gens[g]["loy"] = maxi(0, int(gens[g].get("loy", 50)) - 4)
+				add_log(Lang.t("你向%s纳了 %d 金，换来半年太平。") % [fname(f), pay])
+				return Lang.t("你命人抬出 %d 金。%s的使者满意而去——半年之内，它不会来犯。") % [pay, fname(f)]
+			declare_war(f, "player", true)
+			_rel_add(f, -20)
+			for g in my_gens():
+				gens[g]["loy"] = mini(100, int(gens[g].get("loy", 50)) + 2)
+			add_log(Lang.t("【宣战】%s向%s宣战。") % [fname(f), fname("player")])
+			return Lang.t("【宣战】\n\n你斥退来使，%s随即向你宣战！\n\n将士们倒是提气：主公没有低头。") % fname(f)
+	return ""
+
+
+# ───── 在人麾下：劝主公罢兵 ─────
+
+func urge_peace_chance(f: String) -> float:
+	var mine := str(player.f)
+	if my_lord() == "" or not at_war(mine, f) or overlord(mine) != "" or overlord(f) != "":
+		return 0.0
+	var months := mstamp() - int(factions[mine].war[f])
+	var p := 0.1 + bond(my_lord()) / 100.0 + minf(0.3, months * 0.03) + int(player.rank) * 0.03
+	p -= clampf((_war_edge(mine, f) - 1.0) * 0.4, -0.2, 0.3)      # 正占着上风，主公不肯收手
+	if wars_of(mine).size() >= 2:
+		p += 0.15
+	return clampf(p, 0.02, 0.9)
+
+
+func act_urge_peace(f: String) -> String:
+	var ld := my_lord()
+	var mine := str(player.f)
+	if ld == "" or urge_peace_chance(f) <= 0.0:
+		return Lang.t("无从进言。")
+	if int(player.get("urge_m", NEVER)) == mstamp():
+		return Lang.t("这个月已经进过言了，%s不耐烦再听。下个月再说。") % ld
+	player["urge_m"] = mstamp()
+	if rng.randf() < urge_peace_chance(f):
+		make_peace(mine, f)
+		bond_add(ld, 1)
+		changed.emit()
+		return Lang.t("【进言】\n\n你力陈久战之弊。%s叹道：“也罢，且与%s罢兵。”\n\n两家停战 12 个月。") % [ld, fname(f)]
+	bond_add(ld, -2)
+	changed.emit()
+	return Lang.t("【进言】\n\n你劝%s与%s罢兵，%s不悦：“未见胜负，岂可言和！”\n\n（仗打得久些、主公别处也有战事时更容易说动；一个月只能进言一次。）") % [ld, fname(f), ld]
 
 
 # 以在野之身从某城出发
@@ -1934,6 +3328,300 @@ func _make_villages() -> void:
 			villages[c + str(sf[0])] = {"lon": at.x, "lat": at.y, "city": c, "vol": 20}
 			pts.append(at)
 			made += 1
+
+
+# ───────────── 封地：村落分封给将领，有繁荣度，会被劫掠 ─────────────
+
+const ME := "@me"      # 村子的 owner 是这个 = 你（在别人麾下时）的封地；空 = 君主直辖
+
+func pros(v: String) -> int:
+	return int(villages[v].get("pros", 50)) if villages.has(v) else 0
+
+
+func _pros_add(v: String, d: int) -> void:
+	if villages.has(v):
+		villages[v]["pros"] = clampi(pros(v) + d, 5, 100)
+
+
+func pros_name(x: int) -> String:
+	if x < 25:
+		return Lang.t("凋敝")
+	if x < 45:
+		return Lang.t("贫瘠")
+	if x < 65:
+		return Lang.t("寻常")
+	if x < 85:
+		return Lang.t("殷实")
+	return Lang.t("富庶")
+
+
+func village_owner(v: String) -> String:
+	return str(villages[v].get("owner", "")) if villages.has(v) else ""
+
+
+# 这个村子的领主叫什么（给人看）
+func owner_name(v: String) -> String:
+	var o := village_owner(v)
+	var f := village_f(v)
+	if o == ME:
+		return str(player.name)
+	if o != "" and gens.has(o):
+		return o
+	if f == "player":
+		return str(player.name)
+	return lord_of(f) if f != "" else Lang.t("无主")
+
+
+func city_villages(c: String) -> Array:
+	var out: Array = []
+	for v in villages:
+		if str(villages[v].city) == c:
+			out.append(v)
+	out.sort()
+	return out
+
+
+# 你的封地（在别人麾下时受封的村子）
+func my_fiefs() -> Array:
+	var out: Array = []
+	for v in villages:
+		if village_owner(v) == ME:
+			out.append(v)
+	out.sort()
+	return out
+
+
+func fiefs_of(g: String) -> Array:
+	var out: Array = []
+	for v in villages:
+		if village_owner(v) == g:
+			out.append(v)
+	out.sort()
+	return out
+
+
+# 一个村子每月的租税
+func fief_rent(v: String) -> int:
+	return 10 + int(pros(v) * 0.8)
+
+
+# 开局：各城的村子分给城里的将领，君主留一个直辖
+func _assign_fiefs() -> void:
+	for c in cities:
+		var f := str(cities[c].f)
+		var gs: Array = city_gens(c).filter(func(g): return g != lord_of(f))
+		var vs := city_villages(c)
+		for i in vs.size():
+			villages[vs[i]]["pros"] = 40 + (hash(vs[i]) % 31)
+			villages[vs[i]]["owner"] = str(gs[(i - 1) % gs.size()]) if (i > 0 and not gs.is_empty()) else ""
+
+
+# 封地跟着城走：城易手、领主改换门庭，封地收回
+func _fief_check() -> void:
+	for v in villages:
+		var o := village_owner(v)
+		if o == "":
+			continue
+		var f := village_f(v)
+		if o == ME:
+			if my_lord() == "" or f != str(player.f):
+				villages[v]["owner"] = ""
+				notices.append(Lang.t("【封地】\n\n【%s】已不在你主家治下，这块封地没了。") % v)
+		elif not gens.has(o) or str(gens[o].f) != f or str(gens[o].get("held", "")) != "":
+			villages[v]["owner"] = ""
+
+
+# 能有几块封地：百夫长一块，校尉两块，将军、太守三块
+func fief_cap() -> int:
+	if my_lord() == "":
+		return 0
+	return 3 if is_gov() else clampi(int(player.rank) - 2, 0, 3)
+
+
+# 主公封你一个村子：挑离你最近、眼下由主公直辖的
+func _grant_fief() -> String:
+	if my_lord() == "" or my_fiefs().size() >= fief_cap():
+		return ""
+	var at: Vector2 = World.player_pos()
+	var best := ""
+	var bd := INF
+	for v in villages:
+		if village_f(v) == str(player.f) and village_owner(v) == "":
+			var d := at.distance_to(Vector2(float(villages[v].lon), float(villages[v].lat)))
+			if d < bd:
+				bd = d
+				best = v
+	if best != "":
+		villages[best]["owner"] = ME
+		add_log(Lang.t("%s 受封%s。") % [player.name, best])
+	return best
+
+
+# 向主公讨封：交情够深才开得了口，开口要耗些情分
+func act_ask_fief() -> String:
+	var ld := my_lord()
+	if ld == "":
+		return Lang.t("你没有主公。")
+	if my_fiefs().size() >= fief_cap():
+		return Lang.t("以你现在的军衔，封地已到头了（%d 块）。百夫长一块，校尉两块，将军三块。") % fief_cap()
+	if bond(ld) < 20:
+		return Lang.t("%s与你交情尚浅（%d·%s），讨封开不了口。\n（交情到“友善”再提。）") % [ld, bond(ld), bond_name(bond(ld))]
+	var v := _grant_fief()
+	if v == "":
+		return Lang.t("%s手里眼下没有可封的村子。") % ld
+	bond_add(ld, -10)
+	changed.emit()
+	return Lang.t("【受封】\n\n%s把【%s】封给了你（繁荣 %d·%s）。\n\n每月租税 %d 金，繁荣越高越多；可进村出钱修渠垦田。\n敌军会来劫掠；城若易手，封地也就没了。\n（讨封耗了些情分：交情 -10）") % [ld, v, pros(v), pros_name(pros(v)), fief_rent(v)]
+
+
+# 在自己的村子里出钱修渠垦田
+func can_develop(v: String) -> bool:
+	return villages.has(v) and (village_owner(v) == ME or (is_lord() and village_f(v) == "player" and village_owner(v) == ""))
+
+
+func act_develop() -> String:
+	var v := str(player.get("village", ""))
+	if not in_village() or not can_develop(v):
+		return Lang.t("这不是你的村子。")
+	if int(player.gold) < 200:
+		return Lang.t("军资不足（修渠垦田要 200 金）。")
+	if pros(v) >= 100:
+		return Lang.t("%s已是富庶之地，无可再添。") % v
+	player.gold = int(player.gold) - 200
+	_pros_add(v, 10)
+	spend(1)
+	return Lang.t("你出钱在%s修渠垦田。繁荣 +10（现 %d·%s），月租 %d 金。") % [v, pros(v), pros_name(pros(v)), fief_rent(v)]
+
+
+# 君主：把一个直辖的村子封给麾下将领
+func enfeoff_pick(g: String) -> String:
+	if not gens.has(g):
+		return ""
+	var at := World.city_pos(str(gens[g].city)) if cities.has(str(gens[g].city)) else World.player_pos()
+	var best := ""
+	var bd := INF
+	for v in villages:
+		if village_f(v) == "player" and village_owner(v) == "":
+			var d := at.distance_to(Vector2(float(villages[v].lon), float(villages[v].lat)))
+			if d < bd:
+				bd = d
+				best = v
+	return best
+
+
+func act_enfeoff(g: String) -> String:
+	if not is_lord() or not my_gens().has(g):
+		return Lang.t("无从分封。")
+	var v := enfeoff_pick(g)
+	if v == "":
+		return Lang.t("你手里没有直辖的村子可封了。")
+	villages[v]["owner"] = g
+	gens[g]["loy"] = clampi(int(gens[g].get("loy", 50)) + 15, 0, 100)
+	add_log(Lang.t("你把%s封给%s。") % [v, g])
+	changed.emit()
+	return Lang.t("你把【%s】封给%s：忠诚 +15（现 %d）。\n有封地在手，他的忠诚底线也高 8 点；这个村的租税从此归他。") % [v, g, int(gens[g].loy)]
+
+
+func act_revoke(g: String) -> String:
+	var fs := fiefs_of(g)
+	if not is_lord() or fs.is_empty():
+		return Lang.t("他名下没有封地。")
+	villages[fs[-1]]["owner"] = ""
+	gens[g]["loy"] = clampi(int(gens[g].get("loy", 50)) - 25, 0, 100)
+	changed.emit()
+	return Lang.t("你收回了%s的封地【%s】：忠诚 -25（现 %d）。") % [g, fs[-1], int(gens[g].loy)]
+
+
+# 劫掠敌方的村子：得钱得粮，村子元气大伤，结下梁子
+func act_raid(v: String) -> String:
+	if not villages.has(v):
+		return Lang.t("没有这个村子。")
+	var f := village_f(v)
+	if not hostile(f):
+		return Lang.t("%s不是敌境，劫不得。") % v
+	if fit_size() < 10:
+		return Lang.t("身边能上阵的不足十人，镇不住一村百姓。")
+	if day_stamp() - int(villages[v].get("raided", NEVER)) < 60:
+		return Lang.t("%s才遭过兵灾，十室九空，刮不出东西了。") % v
+	var x := pros(v)
+	var gold := 20 + x * 2 + rng.randi_range(0, 30)
+	var food := mini(maxi(0, cargo_cap() - cargo_used()), 2 + x / 8)
+	player.gold = int(player.gold) + gold
+	if food > 0:
+		if not player.has("goods"):
+			player["goods"] = {}
+		player.goods["grain"] = grain() + food
+	villages[v]["raided"] = day_stamp()
+	villages[v]["vol"] = 0
+	villages[v]["due"] = 0
+	_pros_add(v, -35)
+	var o := village_owner(v)
+	if gens.has(o):
+		bond_add(o, -15)
+	bond_add(lord_of(f), -8)
+	if is_lord():
+		_rel_add(f, -10)
+	else:
+		bond_add(my_lord(), 1)
+	add_log(Lang.t("%s 纵兵劫掠%s。") % [player.name, v])
+	spend(1)
+	return Lang.t("【劫掠】\n\n你纵兵洗劫了【%s】：得 %d 金、粮 %d 份。\n\n村子元气大伤（繁荣 %d·%s）；领主%s记下了这笔账。") % [v, gold, food, pros(v), pros_name(pros(v)), owner_name(v)]
+
+
+# 每月：村子休养生息，交战各家互相劫掠，你的封地交租，没人管的村子有人来领
+func _fief_month() -> void:
+	_fief_check()
+	for v in villages:
+		villages[v]["due"] = mini(tax_month(v) * 3, tax_due(v) + tax_month(v))      # 攒着等领主来收，最多攒三个月
+		if pros(v) < 60:
+			_pros_add(v, 2)
+		elif not villages[v].has("pros"):
+			villages[v]["pros"] = 50
+	# 交战的两家：边境上的村子遭殃
+	for f in factions.keys():
+		for o in wars_of(f):
+			if f > o or rng.randf() > 0.3:
+				continue
+			for pr in [[f, o], [o, f]]:
+				var cand: Array = []
+				for c in faction_cities(str(pr[1])):
+					for n in adj[c]:
+						if str(cities[n].f) == str(pr[0]):
+							cand.append_array(city_villages(c))
+							break
+				if cand.is_empty():
+					continue
+				var v2: String = cand[rng.randi() % cand.size()]
+				_pros_add(v2, -20)
+				villages[v2]["raided"] = day_stamp()
+				if village_owner(v2) == ME:
+					notices.append(Lang.t("【封地遭劫】\n\n%s军劫掠了你的封地【%s】！\n繁荣跌到 %d（%s），租税也跟着少了。") % [fname(str(pr[0])), v2, pros(v2), pros_name(pros(v2))])
+				elif player.started and village_f(v2) == str(player.f) and str(player.f) != "":
+					add_log(Lang.t("%s军劫掠了%s。") % [fname(str(pr[0])), v2])
+	# 你的封地交租
+	var rent := 0
+	for v in my_fiefs():
+		rent += fief_rent(v)
+	if rent > 0:
+		player.gold = int(player.gold) + rent
+		book("fief", rent)
+		add_log(Lang.t("封地交来租税 %d 金。") % rent)
+	# 各家君主把直辖的村子分给城里还没有封地的将领
+	var landed := {}
+	for v in villages:
+		if village_owner(v) != "":
+			landed[village_owner(v)] = true
+	for v in villages:
+		if village_owner(v) != "" or rng.randf() > 0.15:
+			continue
+		var f2 := village_f(v)
+		if f2 == "" or f2 == "player" or not factions.has(f2):
+			continue
+		for g in city_gens(str(villages[v].city)):
+			if g != lord_of(f2) and not landed.has(g):
+				villages[v]["owner"] = g
+				landed[g] = true
+				break
 
 
 func village_f(v: String) -> String:
@@ -1991,8 +3679,15 @@ func join_faction(f: String) -> String:
 
 # 对并非敌对的队伍动手：坏了交情
 func assault_party(p: Dictionary) -> void:
-	if is_lord():
-		_rel_add(str(p.f), -20)
+	var f := str(p.f)
+	if factions.has(f) and f != str(player.f):      # 对没有交战的一家动手：坏了与这一家、与带队之人的交情
+		var peace: bool = not hostile(f)
+		_rel_add(f, -25 if p.kind == "caravan" else -20)
+		for g in p.get("gens", []):
+			bond_add(str(g), -15)
+		bond_add(lord_of(f), -8)
+		if peace and my_lord() != "":
+			bond_add(my_lord(), -10)      # 在人麾下擅启边衅，主公不悦
 	fight_party(p)
 
 
@@ -2082,10 +3777,12 @@ func enter_city(c: String) -> String:
 		return Lang.t("没有这座城。")
 	if not can_enter(c):
 		return Lang.t("%s是%s的城池，城门紧闭。") % [c, fname(cities[c].f)]
-	if is_lord() and cities[c].f == "player":      # 随驾的将领跟着走
+	if is_lord():      # 随驾的将领跟着走；进的是别家的城，他们在城外等，仍算随驾
 		for g in my_gens():
-			if gens[g].city == player.city and is_follower(g):
-				gens[g].city = c
+			if is_follower(g):
+				gens[g]["follow"] = true
+				if cities[c].f == "player":
+					gens[g].city = c
 	player.city = c
 	player["village"] = ""
 	player["pos"] = [float(cities[c].lon), float(cities[c].lat)]
@@ -2113,12 +3810,28 @@ func leave_city() -> void:
 func act_siege(target: String) -> String:
 	if not cities.has(target):
 		return Lang.t("没有这座城。")
-	if player.f == "":
-		return Lang.t("你是在野之身，攻下城来也无人可归——先投一家，或据城自立之后再来。")
+	var founding: bool = str(player.f) == ""
+	if founding:      # 在野之身攻城：打下来就据城自立；打不下来，仍是在野，只是把这一家得罪死了
+		if fit_size() < 5:
+			return Lang.t("你身边能上阵的只有 %d 人，攻不了城。先去招兵、养伤。") % fit_size()
+		_forget_faction("player")
+		factions["player"] = {"name": player.name, "color": "#ffd24a", "lord": "", "capital": ""}
+		var grudges: Dictionary = player.get("diplo", {})
+		player.f = "player"
+		player.gov = ""
+		player["diplo"] = grudges
+		_rel_add(str(cities[target].f), -40)
 	if cities[target].f == player.f:
 		return Lang.t("%s是我方城池。") % target
 	if allied(str(cities[target].f)):
 		return Lang.t("%s是盟友的城池。要打，须先在“外交”中毁约。") % target
+	var tf := str(cities[target].f)
+	if factions.has(tf) and not at_war(str(player.f), tf):
+		if is_lord():
+			declare_war("player", tf, true)      # 兵临城下，就是宣战
+			add_log(Lang.t("你向%s宣战。") % fname(tf))
+		else:
+			return Lang.t("%s并未与%s开战，你不可擅启边衅。\n（主公宣了战才打得；或者自立门户，自己做主。）") % [fname(str(player.f)), fname(tf)]
 	if fit_size() < 5:
 		return Lang.t("你身边能上阵的只有 %d 人，攻不了城。先去招兵、养伤。") % fit_size()
 	var mine: Array = followers(5)      # 随驾的将领各带部曲，合兵攻城
@@ -2129,6 +3842,8 @@ func act_siege(target: String) -> String:
 		"att_vet": 0.0, "def_vet": vet(target),
 		"player_side": 0, "leads": true, "then_end": false, "own_army": true,
 	}
+	if founding:
+		b["found"] = true
 	pending_battle = b
 	if is_lord():
 		_rel_add(str(b.def_f), -30)
@@ -2145,6 +3860,8 @@ func act_request(target: String) -> String:
 		return Lang.t("此城不属我方。")
 	if not adj[c].has(target) or cities[target].f == player.f:
 		return Lang.t("只能进攻相邻的敌城。")
+	if factions.has(str(cities[target].f)) and not at_war(str(player.f), str(cities[target].f)):
+		return Lang.t("%s并未与%s开战，主将不敢擅启边衅。") % [fname(str(player.f)), fname(str(cities[target].f))]
 	var force := int(int(cities[c].troops) * 0.65)
 	if force < 40:
 		return Lang.t("%s兵力不足，无力出征。") % c
@@ -2152,8 +3869,9 @@ func act_request(target: String) -> String:
 	var gs := city_gens(c)
 	if not gs.is_empty():
 		boss = gs[0]
-	if force < int(cities[target].troops) * 0.7:
-		return Lang.t("你向%s请战，被驳回：“敌众我寡，不可轻动。”\n（升至校尉后可自行领兵。）") % boss
+	# 与主将交情好，他肯为你担些风险；交情坏，十拿九稳的仗也不准
+	if force < int(cities[target].troops) * clampf(0.7 - bond(boss) / 200.0, 0.4, 1.1):
+		return Lang.t("你向%s请战，被驳回：“敌众我寡，不可轻动。”\n（与主将交情深些更容易准；升至校尉后可自行领兵。）") % boss
 	launch_army(c, target)
 	add_log(Lang.t("%s军自%s出兵 %d，进攻%s。") % [fname(player.f), c, force, target])
 	notices.append(Lang.t("【请战】\n\n%s准了：大军 %d 自%s开拔，进攻【%s】。\n\n出城跟上去——大军抵达时你在%s附近，便可随军攻城。") % [boss, force, c, target, target])
@@ -2170,6 +3888,29 @@ func launch_army(from: String, to: String, leaders: Array = [], tag := "") -> Di
 		{"home": from, "gens": b.att_gens, "vet": float(b.att_vet), "b": b, "tag": tag})
 
 
+# 会战：主帅在一城集结，邻近各城的将领带兵来会，合成一支大军再出征
+func _campaign(f: String, from: String, to: String) -> Dictionary:
+	var joined: Array = []
+	for n in adj[from]:
+		if str(cities[n].f) != f or int(cities[n].troops) < 90 or joined.size() >= 2:
+			continue
+		var take := int(int(cities[n].troops) * 0.35)
+		var v := vet(n)
+		cities[n].troops = int(cities[n].troops) - take
+		_merge_troops(from, take, v)
+		for g in city_gens(n):      # 各带一员将来会（君主与太守留守）
+			if g != lord_of(f) and str(gens[g].get("gov", "")) == "":
+				gens[g].city = from
+				break
+		joined.append(n)
+	var p := launch_army(from, to)
+	if not joined.is_empty():
+		p["tag_campaign"] = true
+		var who: String = str(p.gens[0]) if not p.gens.is_empty() else fname(f)
+		add_log(Lang.t("【会战】%s以%s为帅，会%s之兵于%s，共 %d 人，进攻%s。") % [fname(f), who, "、".join(joined), from, int(p.men), to])
+	return p
+
+
 func _army_home(p: Dictionary) -> void:
 	var b: Dictionary = p.b
 	for c in [str(b.to), str(b.from)]:
@@ -2179,6 +3920,24 @@ func _army_home(p: Dictionary) -> void:
 
 
 # 大军抵达目标城下
+# 这支军队到了城外要不要先扎营：打的是你的城（你是君主，或你是这城的太守），而你人不在城里
+func siege_waits(p: Dictionary) -> bool:
+	var to := str(p.b.to)
+	var af := str(p.b.att_f)
+	if not player.started or autopilot or not cities.has(to) or not factions.has(af) or af == str(player.f):
+		return false
+	var cf := str(cities[to].f)
+	var mine: bool = (cf == "player" and is_lord()) or (is_gov() and str(player.gov) == to and cf == str(player.f))
+	if not mine or not at_war(af, cf) or (cf == "player" and allied(af)):
+		return false
+	return not (player.get("in_city", false) and str(player.city) == to and not in_village())
+
+
+func siege_camped(p: Dictionary) -> void:
+	add_log(Lang.t("【围城】%s军 %d 人在%s城外扎营，约 %d 天后攻城！") % [fname(str(p.b.att_f)), int(p.men), str(p.b.to), int(ceil(float(p.camp)))])
+	changed.emit()
+
+
 func army_arrive(p: Dictionary) -> void:
 	var b: Dictionary = p.b
 	var to := str(b.to)
@@ -2187,6 +3946,11 @@ func army_arrive(p: Dictionary) -> void:
 		return
 	if cities[to].f == af or (cities[to].f == "player" and allied(af)) or (af == "player" and allied(str(cities[to].f))):
 		_army_home(p)      # 城已易手或已结盟：收兵
+		_summon_done(int(p.id), "void")
+		return
+	if factions.has(str(cities[to].f)) and not at_war(af, str(cities[to].f)):
+		_army_home(p)      # 两家已罢兵
+		_summon_done(int(p.id), "void")
 		return
 	if not cities.has(str(b.from)) or cities[b.from].f != af:
 		b.from = to if faction_cities(af).is_empty() else (capital_of(af) if capital_of(af) != "" else faction_cities(af)[0])
@@ -2197,23 +3961,217 @@ func army_arrive(p: Dictionary) -> void:
 	b.def_gens = city_gens(to).slice(0, 3)
 	b.def_vet = vet(to)
 	if b.def_f == "player" and is_lord():
+		add_log(Lang.t("【兵临城下】%s军 %d 人开始攻打%s（守军 %d 人）！") % [fname(af), int(b.att_troops), to, int(b.def_troops)])
 		_rel_add(af, -10)
 		_ally_aid(b)
+		_gov_stand(b)
 	var here: bool = player.started and pending_battle == null and player.f != ""
 	if here and player.f == b.def_f and player.get("in_city", false) and player.city == to and not in_village():
 		b.player_side = 1
 		b.leads = is_lord() or is_gov()
+		if not summon().is_empty() and int(summon().id) == int(p.id):
+			b["summon_id"] = int(p.id)
 		pending_battle = b
 		return
 	if here and player.f == af and af != "player" and not player.get("in_city", false) and World.player_pos().distance_to(World.city_pos(to)) < 1.6:
 		b.player_side = 0
 		b.leads = false
+		if not summon().is_empty() and int(summon().id) == int(p.id):
+			b["summon_id"] = int(p.id)
 		pending_battle = b
 		return
 	var r := auto_resolve(b)
 	apply_battle(b, r)
+	_summon_done(int(p.id), "miss")
 	if str(p.tag) != "":
 		_dispatch_report(b, r, str(p.tag) == "gov")
+
+
+# ───────────── 交情：与主公、同僚 ─────────────
+
+# 你与某人的交情（-100 … 100）；没打过交道就是 0
+func bond(g: String) -> int:
+	return int(player.get("rel", {}).get(g, 0))
+
+
+func bond_add(g: String, d: int) -> void:
+	if g == "" or d == 0:
+		return
+	if not player.has("rel"):
+		player["rel"] = {}
+	var was := bond(g)
+	player.rel[g] = clampi(was + d, -100, 100)
+	if bond(g) != was and player.get("started", false):      # 左下角的通报栏里记一笔
+		add_log(Lang.t("与%s的交情 %s%d（现 %d·%s）") % [g, "+" if bond(g) > was else "", bond(g) - was, bond(g), bond_name(bond(g))])
+
+
+func bond_name(v: int) -> String:
+	if v <= -40:
+		return Lang.t("仇视")
+	if v <= -15:
+		return Lang.t("冷淡")
+	if v < 15:
+		return Lang.t("平常")
+	if v < 40:
+		return Lang.t("友善")
+	if v < 70:
+		return Lang.t("亲厚")
+	return Lang.t("莫逆")
+
+
+# 你的主公（自己是君主、或在野，则为空）
+func my_lord() -> String:
+	if not player.started or str(player.f) == "" or is_lord():
+		return ""
+	return lord_of(str(player.f))
+
+
+# 同在一家的将领：主公在前，其后交情深的在前
+func peers() -> Array:
+	var out: Array = []
+	if my_lord() == "":
+		return out
+	for g in gens:
+		if str(gens[g].f) == str(player.f):
+			out.append(g)
+	var ld := my_lord()
+	out.sort_custom(func(a, b):
+		if (a == ld) != (b == ld):
+			return a == ld
+		if bond(a) != bond(b):
+			return bond(a) > bond(b)
+		return int(gens[a].lead) > int(gens[b].lead))
+	return out
+
+
+# 此人是否与你同在一城（设宴、馈赠得当面）
+func peer_here(g: String) -> bool:
+	return gens.has(g) and player.get("in_city", false) and not in_village() and str(gens[g].city) == str(player.city)
+
+
+const TREAT_COST := 30
+const PRESENT_COST := 100
+
+func _peer_gain(g: String, base: int) -> int:
+	var k := 1.0 + attr("cha") / 40.0
+	if trait_of(g) == "greedy":
+		k *= 1.5
+	elif trait_of(g) == "proud":
+		k *= 0.7
+	return maxi(1, roundi(base * k))
+
+
+# 设宴：花钱不多，十天才请得动一回
+func act_treat(g: String) -> String:
+	if not peer_here(g):
+		return Lang.t("%s不在此城。") % g
+	if int(player.gold) < TREAT_COST:
+		return Lang.t("军资不足（设宴要 %d 金）。") % TREAT_COST
+	if not player.has("treat_day"):
+		player["treat_day"] = {}
+	var since := day_stamp() - int(player.treat_day.get(g, NEVER))
+	if since < 1:
+		return Lang.t("今天已与%s喝过了，明天再请。") % g
+	player.gold = int(player.gold) - TREAT_COST
+	player.treat_day[g] = day_stamp()
+	var d := _peer_gain(g, 4 if since >= 10 else 2)      # 天天请，情分就没那么重了
+	bond_add(g, d)
+	changed.emit()
+	return Lang.t("你设宴款待%s，酒过三巡，相谈甚欢。交情 +%d（现 %d·%s）。") % [g, d, bond(g), bond_name(bond(g))]
+
+
+# 馈赠：贵，但不限次数
+func act_present(g: String) -> String:
+	if not peer_here(g):
+		return Lang.t("%s不在此城。") % g
+	if int(player.gold) < PRESENT_COST:
+		return Lang.t("军资不足（一份厚礼要 %d 金）。") % PRESENT_COST
+	player.gold = int(player.gold) - PRESENT_COST
+	var d := _peer_gain(g, 8)
+	bond_add(g, d)
+	changed.emit()
+	return Lang.t("你备下厚礼送到%s府上。交情 +%d（现 %d·%s）。") % [g, d, bond(g), bond_name(bond(g))]
+
+
+# ───────────── 征召：主帅出征、敌军来犯，主公点你的将 ─────────────
+
+func summon() -> Dictionary:
+	var sm = player.get("summon", {})
+	return sm if sm is Dictionary else {}
+
+
+# 眼下身上的军令（给界面看）
+func summon_text() -> String:
+	var sm := summon()
+	if sm.is_empty():
+		return ""
+	if str(sm.kind) == "attack":
+		return Lang.t("军令：随军攻【%s】——大军到时须在城下") % str(sm.to)
+	return Lang.t("军令：回援【%s】——敌军到时须在城中") % str(sm.to)
+
+
+# 一支大军开拔了：是本家出征、或冲着本家的城来，而你离得不远，主公就点你的将
+func _summon_check(p: Dictionary) -> void:
+	if my_lord() == "" or not summon().is_empty() or pending_battle != null:
+		return
+	var b: Dictionary = p.b
+	var to := str(b.to)
+	if not cities.has(to):
+		return
+	var kind := ""
+	if str(p.f) == str(player.f):
+		kind = "attack"
+	elif str(cities[to].f) == str(player.f):
+		kind = "defend"
+	if kind == "":
+		return
+	var far: float = World.player_pos().distance_to(World.city_pos(to))
+	if far > (14.0 if kind == "attack" else 8.0):
+		return      # 远水救不了近火，不点你
+	player["summon"] = {"id": int(p.id), "kind": kind, "to": to, "from": str(b.from), "gens": p.gens.duplicate() if kind == "attack" else city_gens(to).slice(0, 3)}
+	var ld := my_lord()
+	if kind == "attack":
+		var who: String = str(p.gens[0]) if not p.gens.is_empty() else fname(str(player.f))
+		add_log(Lang.t("%s征召你随军攻%s。") % [ld, to])
+		notices.append(Lang.t("【征召】\n\n%s传下军令：%s率军 %d 自%s出征，进攻【%s】，命你随军听用。\n\n大军抵达时，你须在%s城下（出城，待在城边）——到了便随军攻城。\n\n应召：与主公、领兵将领的交情上升，另记一功。\n不到：视同抗命，交情下降。") % [ld, who, int(p.men), str(b.from), to, to])
+	else:
+		add_log(Lang.t("%s告急，%s命你回援。") % [to, ld])
+		notices.append(Lang.t("【告急】\n\n%s军 %d 人自%s杀奔【%s】而来！\n%s命你火速回援。\n\n敌军兵临城下时，你须在%s城中——到了便上城御敌。\n\n应召：与主公、守城将领的交情上升，另记一功。\n不到：交情下降。") % [fname(str(p.f)), int(p.men), str(b.from), to, ld, to])
+	changed.emit()
+
+
+# 军令了结：ok 应召参战 / miss 没到 / void 这一仗没打成
+func _summon_done(id: int, how: String) -> void:
+	var sm := summon()
+	if sm.is_empty() or int(sm.id) != id:
+		return
+	player["summon"] = {}
+	var ld := my_lord()
+	if ld == "" or how == "void":
+		if how == "void" and ld != "":
+			add_log(Lang.t("%s一路的军令撤销了。") % str(sm.to))
+		return
+	var att: bool = str(sm.kind) == "attack"
+	var names: Array = sm.gens.filter(func(g): return gens.has(g) and g != ld)
+	if how == "ok":
+		var d := 6 if att else 5
+		bond_add(ld, d)
+		for g in names:
+			bond_add(g, 4)
+		player.merit = int(player.merit) + 15
+		notices.append(Lang.t("【应召】\n\n你奉命赶到【%s】，与大军并肩一战。\n\n%s对你的交情 +%d（现 %d·%s）%s\n功勋 +15") % [str(sm.to), ld, d, bond(ld), bond_name(bond(ld)),
+			(Lang.t("\n%s：交情各 +4") % "、".join(names)) if not names.is_empty() else ""])
+		check_rank()
+	elif int(player.hp) < 30:
+		notices.append(Lang.t("【军令】\n\n【%s】一战你没能赶到。\n%s知你有伤在身，未加责怪。") % [str(sm.to), ld])
+	else:
+		var d2 := 8 if att else 5
+		bond_add(ld, -d2)
+		for g in names:
+			bond_add(g, -3)
+		notices.append(Lang.t("【抗命】\n\n【%s】一战，军令点了你的将，你却没有到。\n\n%s对你的交情 -%d（现 %d·%s）%s\n\n交情跌到“仇视”，主公会把你逐出军中。") % [str(sm.to), ld, d2, bond(ld), bond_name(bond(ld)),
+			(Lang.t("\n%s：交情各 -3") % "、".join(names)) if not names.is_empty() else ""])
+	changed.emit()
 
 
 # 撞上敌对部队：摆开阵势打一场野战
@@ -2221,8 +4179,10 @@ func fight_party(p: Dictionary) -> void:
 	var my_gens_here: Array = []
 	if is_lord():
 		my_gens_here = followers(3)
-	var near := World.nearest_city(World.player_pos())
+	var here: Vector2 = World.player_pos()
+	var near := World.nearest_city(here)
 	pending_battle = {
+		"lon": here.x, "lat": here.y, "terrain": World.terrain_kind(here),
 		"type": "bandit" if p.kind == "bandit" else "field", "att_f": str(p.name) if p.kind == "bandit" else str(p.f), "def_f": player.f,
 		"from": "", "to": near, "att_troops": int(p.men), "def_troops": fit_size() + host(my_gens_here), "allies": my_gens_here,
 		"att_gens": p.gens.filter(func(g): return gens.has(g)), "def_gens": my_gens_here + comps_fit(),
@@ -2255,6 +4215,8 @@ func _apply_field(b: Dictionary, r: Dictionary) -> void:
 	var m := 6 + int(r.kills) * 2 + int(r.get("gen_kills", 0)) * 40 + (10 + int(b.att_troops) / 4 if won else 0)
 	var g := (8 + int(r.kills) * 3 + int(b.att_troops) * (2 if bandit else 3)) if won else 0
 	player.merit = int(player.merit) + m
+	if won:
+		bond_add(my_lord(), 1)      # 替主公扫清境内的敌军、贼寇
 	player.kills = int(player.kills) + int(r.kills)
 	player.hp = clampi(int(float(r.hp_pct) * 100.0) + sk("aid") * 5, 10, 100)
 	if won:
@@ -2355,18 +4317,24 @@ func act_independent() -> String:
 	for n in faction_cities(oldf):
 		refuge = n
 		break
+	var old_lord := lord_of(oldf)
+	bond_add(old_lord, -60)
 	for g in gens:
 		if gens[g].city == c and gens[g].f == oldf:
-			if refuge != "" and (g == lord_of(oldf) or rng.randf() < 0.5):
+			# 交情深的跟你走，有嫌隙的回旧主那里去，其余各凭天意
+			var stays: bool = bond(g) >= 30 or (bond(g) > -15 and rng.randf() < 0.5)
+			if refuge != "" and (g == old_lord or not stays):
 				gens[g].city = refuge
 			else:
-				gens[g]["loy"] = 55
+				gens[g]["loy"] = clampi(55 + bond(g) / 2, 30, 95)
 				_join(g, "player")
 	player.f = "player"
 	player.gov = ""
+	player["summon"] = {}
 	player["diplo"] = {}
 	if factions.has(oldf):
 		dip(oldf).rel = -50
+		declare_war("player", oldf, true)
 	add_log(Lang.t("%s 据%s自立，天下又多一路诸侯！") % [player.name, c])
 	notices.append(Lang.t("你据【%s】自立为主！\n\n从此%s军视你为叛逆，四邻皆是虎狼。\n每座城每月为你带来军资，可征兵、调兵、亲自领兵出征。\n坐拥十城，即为一方霸主。") % [c, fname(oldf)])
 	spend(1)
@@ -2377,6 +4345,10 @@ func act_leave() -> String:
 	if is_lord():
 		return Lang.t("君主无处可去。")
 	add_log(Lang.t("你挂印而去，离开了%s军。") % fname(player.f))
+	bond_add(my_lord(), -25)      # 不辞而别，旧主记着这笔账
+	player["summon"] = {}
+	for v in my_fiefs():
+		villages[v]["owner"] = ""
 	player.f = ""
 	player.gov = ""
 	changed.emit()
@@ -2511,12 +4483,21 @@ func look_of(f: String, fallback_city := "") -> String:
 
 
 func needs_palace(b: Dictionary, r: Dictionary) -> bool:
-	return b.type == "siege" and int(r.winner) == 0 and int(b.player_side) >= 0 and is_capital(str(b.to))
+	if not (b.type == "siege" and int(r.winner) == 0 and int(b.player_side) >= 0 and is_capital(str(b.to))):
+		return false
+	# 外城的守军杀光了、城里又没有守将：宫里没人可守，城直接到手
+	return int(r.get("def_left", 0)) > 0 or not city_gens(str(b.to)).is_empty()
 
 
 func finish_battle(r: Dictionary) -> void:
 	var b: Dictionary = pending_battle
 	pending_battle = null
+	var sq_before := squad_size()
+	plog("battle_end", {"type": str(b.type), "to": str(b.get("to", "")), "side": int(b.get("player_side", -1)), "won": int(r.winner) == int(b.get("player_side", -1)),
+		"att": int(b.get("att_troops", 0)), "def": int(b.get("def_troops", 0)), "att_left": int(r.get("att_left", 0)), "def_left": int(r.get("def_left", 0)),
+		"kills": int(r.get("kills", 0)), "gen_kills": int(r.get("gen_kills", 0)), "hp_pct": snappedf(float(r.get("hp_pct", 0.0)), 0.01), "down": bool(r.get("player_down", false)),
+		"secs": (Time.get_ticks_msec() - _battle_t0) / 1000.0 if _battle_t0 > 0 else -1.0, "terrain": str(b.get("terrain", "")), "leads": bool(b.get("leads", false)), "squad_before": sq_before})
+	_battle_t0 = 0
 	if b.type == "arena":
 		_apply_arena(b, r)
 		return
@@ -2531,15 +4512,14 @@ func finish_battle(r: Dictionary) -> void:
 	if needs_palace(b, r):
 		pending_battle = {
 			"type": "palace", "att_f": b.att_f, "def_f": b.def_f, "from": b.from, "to": b.to,
-			"att_troops": 16, "def_troops": 10 + int(cities[b.to].size) * 2,
+			# 兵力接着外城算：攻方把余部带进来（殿里一次站 16 人，其余在殿外候补）；禁卫就是外城退下来的残兵，至多一队
+			"att_troops": clampi(int(r.att_left), 1, 80), "def_troops": mini(int(r.def_left), 10 + int(cities[b.to].size) * 2),
 			"att_gens": b.att_gens, "def_gens": city_gens(str(b.to)).slice(0, 3),
 			"player_side": b.player_side, "leads": b.leads, "then_end": b.then_end,
 			"parent_b": b, "parent_r": r,
 			"gen_hp": r.get("gen_hp", {}), "player_hp": r.get("hp_pct", 1.0),
 		}
-		var hurt: Dictionary = pending_battle.gen_hp      # 外城已被击破的将领不再出现在宫城
-		for k in ["att_gens", "def_gens"]:
-			pending_battle[k] = pending_battle[k].filter(func(g): return float(hurt.get(g, 1.0)) > 0.0)
+		# 外城被打倒的将领裹了伤再上：带着最低的血量出现在宫城（见 Battle 里的 gen_hp）
 		changed.emit()
 		return
 	if b.type == "palace":
@@ -2552,7 +4532,7 @@ func finish_battle(r: Dictionary) -> void:
 			"winner": r.winner, "kills": int(pr.kills) + int(r.kills), "gen_kills": int(pr.gen_kills) + int(r.gen_kills),
 			"hp_pct": r.hp_pct, "player_down": bool(pr.player_down) or bool(r.player_down),
 			"att_left": int(pr.att_left) if att_won else int(int(pr.att_left) * 0.5),
-			"def_left": int(pr.def_left) if att_won else int(pr.def_left) + 16,
+			"def_left": int(pr.def_left) if att_won else maxi(int(r.def_left), int(pr.def_left) - (int(b.def_troops) - int(r.def_left))),
 			"loot": loot, "palace": true,
 			"gens_down": pr.get("gens_down", []) + r.get("gens_down", []),
 		}
@@ -2575,8 +4555,20 @@ func finish_battle(r: Dictionary) -> void:
 			cities[b.to].troops = maxi(10, int(int(r.def_left) * 0.5))
 			gain_lead(2)
 			enter_city(str(b.to))
+	if b.get("found", false):
+		if faction_cities("player").is_empty():      # 没打下来：旗号没立住
+			var tf2 := str(b.def_f)
+			_forget_faction("player")
+			var keep: Dictionary = player.get("diplo", {})
+			player.f = ""
+			player["diplo"] = keep
+			notices.append(Lang.t("【%s】没有打下来，你的旗号没能立住，仍是在野之身。\n\n%s记下了这笔账：它的兵马见你就打，城也不再放你进去，要等这段恩怨淡了才行。") % [str(b.to), fname(tf2)])
+		else:
+			add_log(Lang.t("%s 攻下%s，自立为主！") % [player.name, str(b.to)])
+			notices.append(Lang.t("你以在野之身攻下【%s】，据城自立为主！\n\n从此四邻皆是虎狼。每座城每月为你带来军资，可征兵、遣将、与各家宣战议和。\n撑不住时，也可以到“外交”里向一家强邻称臣，做它的附属国。") % str(b.to))
 	_border_cache.clear()
 	check_victory()
+	plog("after_battle", plog_state())
 	save_game()
 	changed.emit()
 
@@ -2591,7 +4583,10 @@ func apply_battle(b: Dictionary, r: Dictionary) -> void:
 	var aname := fname(b.att_f)
 	var dname := fname(b.def_f)
 	if att_won:
-		add_log(Lang.t("%s军自%s攻克%s（原属%s）。") % [aname, b.from, b.to, dname])
+		if b.def_f == "player" and is_lord():
+			add_log(Lang.t("【失守】%s被%s军攻陷！") % [b.to, aname])
+		else:
+			add_log(Lang.t("%s军自%s攻克%s（原属%s）。") % [aname, b.from, b.to, dname])
 		_def_vet = float(b.get("def_vet", 0.0)) + 0.1
 		capture_city(b.to, b.att_f, int(r.att_left), int(r.def_left))
 		cities[b.to]["vet"] = minf(5.0, float(b.get("att_vet", 0.0)) + 0.3)      # 进城的是打了胜仗的那支兵
@@ -2609,8 +4604,13 @@ func apply_battle(b: Dictionary, r: Dictionary) -> void:
 		cities[b.to]["vet"] = minf(5.0, float(b.get("def_vet", 0.0)) + 0.25)
 		if cities.has(str(b.from)) and cities[b.from].f == b.att_f and not b.get("own_army", false):
 			_merge_troops(str(b.from), int(r.att_left), float(b.get("att_vet", 0.0)) + 0.1)
-		add_log(Lang.t("%s军攻%s不克，败退%s。") % [aname, b.to, b.from])
+		if b.def_f == "player" and is_lord():
+			add_log(Lang.t("【守住】%s击退了%s军，守军余 %d 人。") % [b.to, aname, int(cities[b.to].troops)])
+		else:
+			add_log(Lang.t("%s军攻%s不克，败退%s。") % [aname, b.to, b.from])
 		_take_captives(b.att_gens, str(b.def_f), str(b.to), 0.1)
+	if b.has("legion"):
+		_legion_after(b, att_won)
 	if int(b.player_side) >= 0:
 		_player_after_battle(b, r, att_won)
 
@@ -2642,12 +4642,25 @@ func _player_after_battle(b: Dictionary, r: Dictionary, att_won: bool) -> void:
 	if r.player_down:
 		txt += Lang.t("\n你身负重伤，被袍泽拼死救下。")
 	notices.append(txt)
+	if my_lord() != "":      # 并肩打过仗：主公记你的功，同阵的将领与你有了袍泽之谊
+		bond_add(my_lord(), (3 if b.leads else 2) if won else 0)
+		for pg in (b.att_gens if side == 0 else b.def_gens):
+			if gens.has(pg) and str(gens[pg].f) == str(player.f) and pg != my_lord():
+				bond_add(pg, 3 if won else 1)
+	for eg in (b.def_gens if side == 0 else b.att_gens):      # 败在你手下的敌将记着这一阵
+		if gens.has(eg) and won:
+			bond_add(eg, -6 if r.get("gens_down", []).has(eg) else -3)
+	if b.has("summon_id"):
+		_summon_done(int(b.summon_id), "ok")
 	if side == 0 and att_won and not is_gov() and cities[b.to].f == player.f:
 		player.city = b.to
 		if b.leads and not is_lord() and int(player.rank) >= 5:
-			player.gov = b.to
-			add_log(Lang.t("%s 因功受封%s太守。") % [player.name, b.to])
-			notices.append(Lang.t("主公论功行赏：封你为【%s太守】！\n\n你现在可以在此征兵、领兵出征，\n羽翼丰满之后，亦可……自立为主。") % b.to)
+			if bond(my_lord()) >= 0:
+				player.gov = b.to
+				add_log(Lang.t("%s 因功受封%s太守。") % [player.name, b.to])
+				notices.append(Lang.t("主公论功行赏：封你为【%s太守】！\n\n你现在可以在此征兵、领兵出征，\n羽翼丰满之后，亦可……自立为主。") % b.to)
+			else:
+				notices.append(Lang.t("【%s】是你打下来的，%s却另委他人镇守。\n\n主公对你心存芥蒂（交情 %d·%s）——交情不为负，才肯把城交给你。") % [b.to, my_lord(), bond(my_lord()), bond_name(bond(my_lord()))])
 	check_rank()
 
 
@@ -2662,13 +4675,19 @@ func capture_city(c: String, newf: String, garrison: int, def_left: int) -> void
 	for g in gens:
 		if gens[g].city == c and gens[g].f == oldf:
 			old_gens.append(g)
-	for g in gens.keys():      # 城中关押的俘虏趁乱脱身
-		if str(gens[g].get("held", "")) == oldf and gens[g].city == c:
+	for g in gens.keys():      # 牢里的俘虏：是破城这一家的人就此获救，别的转到新主手里接着关。这一家灭了，它各处的俘虏一并移交
+		if str(gens[g].get("held", "")) == oldf and (gens[g].city == c or left.is_empty()):
 			var home := str(gens[g].get("from", ""))
-			gens[g]["held"] = ""
-			if home != "" and factions.has(home) and not faction_cities(home).is_empty():
-				gens[g].f = home
-				gens[g].city = capital_of(home)
+			if home == newf and newf != "player":
+				_join(g, newf, c)
+				add_log(Lang.t("%s 被%s军从牢中救出。") % [g, fname(newf)])
+			else:
+				gens[g]["held"] = newf
+				gens[g].city = c
+				gens[g]["since"] = year * 12 + month
+				if newf == "player":
+					gens[g]["tried"] = -9999
+					last_captured.append(g)
 	if not left.is_empty():
 		_take_captives(old_gens, newf, c, 0.25)
 		old_gens = old_gens.filter(func(g): return gens.has(g) and gens[g].f == oldf)
@@ -2703,7 +4722,7 @@ func capture_city(c: String, newf: String, garrison: int, def_left: int) -> void
 			if gens[g].f == oldf:
 				all_gens.append(g)
 		var dead_name := fname(oldf)
-		factions.erase(oldf)
+		_forget_faction(oldf)
 		for g in all_gens:      # 国灭：上下人等尽数被俘
 			_make_captive(g, newf, c, g == old_lord, _downed.has(g))
 		add_log(Lang.t("【%s】为【%s】所灭。") % [dead_name, fname(newf)])
@@ -2763,6 +4782,10 @@ func _join(g: String, f: String, city := "") -> void:
 	gens[g]["held"] = ""
 	gens[g]["gov"] = ""
 	gens[g]["summon"] = false
+	gens[g].erase("post")
+	_convoy_end(g)
+	gens[g].erase("hold")
+	gens[g].erase("follow")
 	if city != "":
 		gens[g].city = city
 	if f == "player":
@@ -2801,11 +4824,18 @@ func income() -> int:
 		n += int(DB.CITY_INCOME[clampi(int(cities[c].size), 1, 3)])
 		if capital_of("player") == c:
 			n += DB.CAPITAL_INCOME
+	for v in villages:      # 直辖的村子交租；封出去的归各将领
+		if village_f(v) == "player" and village_owner(v) == "":
+			n += 5 + int(pros(v) * 0.3)
 	return n
 
 
 # 忠诚的底线：没有赏赐和胜仗撑着，每月会朝这个数滑落 1 点
 func loyalty_floor(g: String) -> int:
+	return _loyalty_base(g) + (8 if not fiefs_of(g).is_empty() else 0)
+
+
+func _loyalty_base(g: String) -> int:
 	match trait_of(g):
 		"loyal":
 			return 70
@@ -2826,6 +4856,7 @@ func recruit_chance(g: String, rich := false) -> float:
 	var p := float(DB.TRAITS[tr][2])
 	var from := str(gens[g].get("from", ""))
 	var home_alive: bool = from != "" and factions.has(from)
+	p += bond(g) / 200.0      # 旧日的恩怨：有交情的好说话，结过梁子的难
 	match tr:
 		"loyal":
 			if not home_alive:
@@ -2884,11 +4915,73 @@ func _make_captive(g: String, captor: String, city: String, was_lord := false, b
 	elif rng.randf() < p:
 		_join(g, captor, city)
 		add_log(Lang.t("%s 归降%s。") % [g, fname(captor)])
-	else:
+	else:      # 主家已亡、又不肯降：押回去关着，不是放他走
+		var jail := capital_of(captor) if capital_of(captor) != "" else city
+		gens[g]["from"] = from
+		gens[g]["held"] = captor
+		gens[g]["since"] = year * 12 + month
+		gens[g]["was_lord"] = was_lord
 		gens[g].f = ""
-		gens[g]["held"] = ""
-		gens[g].city = city
-		add_log(Lang.t("%s 不肯归降，流落在野。") % g)
+		gens[g].city = jail
+		add_log(Lang.t("%s 不肯归降，被%s押往%s囚禁。") % [g, fname(captor), jail])
+
+
+# 每月：各家牢里的俘虏——关久了有人松口，偶尔有人逃脱；关他的那家亡了就重获自由
+func _held_month() -> void:
+	for g in gens.keys():
+		var h := str(gens[g].get("held", ""))
+		if h == "" or h == "player" or h == "party" or h == "comp":
+			continue
+		if not factions.has(h) or capital_of(h) == "":      # 关他的那家没了（正常在城破时就已移交，这里兜底）
+			var to0 := _settle(g, h)
+			if to0 != "":
+				add_log(Lang.t("%s 趁乱脱身，投了%s。") % [g, fname(to0)])
+			continue
+		if not cities.has(gens[g].city) or str(cities[gens[g].city].f) != h:
+			gens[g].city = capital_of(h)
+		var p := 0.03 if gens[g].get("was_lord", false) else float(DB.TRAITS[trait_of(g)][2]) * 0.2 + 0.04
+		var r := rng.randf()
+		if r < p:
+			_join(g, h, str(gens[g].city))
+			add_log(Lang.t("%s 被囚日久，降了%s。") % [g, fname(h)])
+		elif r > 0.98:
+			var to1 := _settle(g, h)
+			if to1 != "":
+				add_log(Lang.t("%s 越狱出逃，投了%s。") % [g, fname(to1)])
+			else:
+				gens[g]["held"] = h
+	for g in gens.keys():      # 旧存档里遗留的在野人物：各投一家
+		if is_free_agent(g) and not (cities.has(gens[g].city) and str(cities[gens[g].city].f) == "player"):
+			var to2 := _settle(g, "")
+			if to2 != "":
+				add_log(Lang.t("在野的%s出仕%s。") % [g, fname(to2)])
+
+
+# 一个人眼下归谁（给人看）：在某家麾下，或被俘于某处
+func gen_status(g: String) -> String:
+	if not gens.has(g):
+		return ""
+	var h := str(gens[g].get("held", ""))
+	if h == "party":
+		return Lang.t("被俘·押在你军中")
+	if h == "comp":
+		return Lang.t("你的同伴")
+	if h == "player":
+		return Lang.t("被俘于%s（你的牢中）") % str(gens[g].city)
+	if h != "":
+		return Lang.t("被俘于%s（%s）") % [str(gens[g].city), fname(h)]
+	if str(gens[g].f) == "":
+		return Lang.t("无主")
+	return fname(str(gens[g].f))
+
+
+# 各家牢里关着的人（给人看）
+func held_by(f: String) -> Array:
+	var out: Array = []
+	for g in gens:
+		if str(gens[g].get("held", "")) == f:
+			out.append(g)
+	return out
 
 
 # 一批战败的武将各自碰运气：p 为寻常几率，被玩家亲手击破的更难脱身
@@ -2908,7 +5001,7 @@ func act_recruit_gen(g: String, rich := false) -> String:
 	if not is_lord() or not gens.has(g) or not (str(gens[g].get("held", "")) == "player" or is_free_agent(g)):
 		return Lang.t("此人不在你掌握之中。")
 	var now := year * 12 + month
-	if int(gens[g].get("tried", -9999)) == now:
+	if int(gens[g].get("tried", NEVER)) == now:
 		return Lang.t("%s 本月已经谈过，下月再说。") % g
 	var cost := fee(g) * (2 if rich else 1)
 	if int(player.gold) < cost:
@@ -2931,14 +5024,12 @@ func act_release(g: String) -> String:
 		return Lang.t("此人不是你的俘虏。")
 	var from := str(gens[g].get("from", ""))
 	gens[g]["held"] = ""
-	var where := Lang.t("流落在野")
-	if from != "" and factions.has(from) and not faction_cities(from).is_empty():
-		gens[g].f = from
-		gens[g].city = capital_of(from)
-		where = Lang.t("回%s去了") % fname(from)
+	var went := _settle(g, "player")
+	var where := Lang.t("回%s去了") % fname(from) if went == from else (Lang.t("投%s去了") % fname(went) if went != "" else Lang.t("不知所终"))
 	for o in my_gens():      # 仁义之举，忠义之士看在眼里
 		if trait_of(o) == "loyal":
 			gens[o]["loy"] = mini(100, int(gens[o].get("loy", 50)) + 3)
+	bond_add(g, 20)      # 不杀之恩
 	add_log(Lang.t("你释放了%s。") % g)
 	changed.emit()
 	return Lang.t("你命人解开绳索，放【%s】离去。他%s。") % [g, where]
@@ -2970,6 +5061,204 @@ func act_gift(g: String) -> String:
 
 
 # ───────────── 太守与自由行动的将领 ─────────────
+
+# ───────────── 太守：守土有责。自己截税募兵，守不住就来找你要援兵 ─────────────
+
+# 这座城眼下的防务压力：邻近交战敌城能派出的兵、正朝这里来的敌军，与守军之比
+func city_threat(c: String) -> int:
+	var f := str(cities[c].f)
+	var t := 0.0
+	for n in adj[c]:
+		var o := str(cities[n].f)
+		if o != f and factions.has(o) and at_war(f, o):
+			t = maxf(t, float(cities[n].troops) * 0.65)
+	for p in World.parties:
+		if p.kind == "army" and str(p.b.get("to", "")) == c and str(p.f) != f:
+			t += float(p.men)
+	return int(t)
+
+
+func city_pressure(c: String) -> float:
+	return city_threat(c) / maxf(1.0, float(cities[c].troops) * 1.15)
+
+
+# 太守肯出几分力：看忠诚
+func gov_zeal(g: String) -> float:
+	var loy := int(gens[g].get("loy", 50))
+	return 1.0 if loy >= 70 else (0.7 if loy >= 40 else 0.4)
+
+
+func city_tax(c: String) -> int:
+	return int(DB.CITY_INCOME[clampi(int(cities[c].size), 1, 3)]) + (DB.CAPITAL_INCOME if capital_of(str(cities[c].f)) == c else 0)
+
+
+# 有待你批示的请示（太守求援之类）
+func reqs() -> Array:
+	if not player.has("reqs"):
+		player["reqs"] = []
+	return player.reqs
+
+
+# 每月：各城太守看防务压力截税募兵；压力太大就上书求援
+func _gov_month() -> void:
+	var notes: Array = []
+	var taken := 0
+	for g in my_gens():
+		if not is_gov_gen(g):
+			continue
+		var c := str(gens[g].gov)
+		if not cities.has(c) or str(cities[c].f) != "player" or str(gens[g].city) != c:
+			continue
+		var pr := city_pressure(c)
+		var zeal := gov_zeal(g)
+		# 太平时截两成税，吃紧时五成，危急时八成；不忠的出工不出力
+		var share := (0.2 if pr < 0.8 else (0.5 if pr < 1.3 else 0.8)) * zeal
+		var room := int(cities[c].cap) - int(cities[c].troops)
+		var gold := mini(int(city_tax(c) * share), int(player.gold) - taken)
+		var n := mini(room, int(gold / RECRUIT_COST * (1.0 + int(gens[g].lead) / 200.0)))
+		if n > 0:
+			var spent := int(ceil(n * RECRUIT_COST / (1.0 + int(gens[g].lead) / 200.0)))
+			_merge_troops(c, n, 0.0)
+			taken += spent
+			notes.append(Lang.t("%s（%s）+%d") % [c, g, n])
+		# 募了兵还是顶不住：上书求援（两个月内不重复）
+		if city_pressure(c) > 1.3 and mstamp() - int(gens[g].get("req_m", NEVER)) >= 2:
+			gens[g]["req_m"] = mstamp()
+			_gov_request(g, c)
+	if taken > 0:
+		player.gold = int(player.gold) - taken
+		book("gov", -taken)
+		add_log(Lang.t("太守截税募兵 %d 金：%s") % [taken, "、".join(notes.slice(0, 5)) + (Lang.t(" 等") if notes.size() > 5 else "")])
+
+
+# 太守求援：他自己先想好几条路，由你批
+func _gov_request(g: String, c: String) -> void:
+	var need := maxi(20, int(city_threat(c) * 1.15) - int(cities[c].troops))
+	var opts: Array = []
+	# 一、从邻近有余力的自家城调兵
+	var best := ""
+	var spare := 0
+	for n in adj[c]:
+		if str(cities[n].f) != "player":
+			continue
+		var s := int(cities[n].troops) - maxi(40, int(city_threat(n) * 1.15))
+		if s > spare:
+			spare = s
+			best = n
+	if best != "" and spare >= 20:
+		opts.append({"kind": "move", "from": best, "n": mini(spare, need)})
+	# 二、拨钱让他就地募兵
+	var cash := mini(400, int(ceil(need * RECRUIT_COST / 50.0)) * 50)
+	var room := int(cities[c].cap) - int(cities[c].troops)
+	if room >= 10 and cash >= 50:
+		opts.append({"kind": "gold", "gold": cash, "n": mini(room, int(cash / RECRUIT_COST))})
+	# 三、派一员不当太守的将领带部曲去协防（先挑离得近、兵多的）
+	var helper := ""
+	var hm := 0
+	for h in my_gens():
+		if is_gov_gen(h) or str(gens[h].city) == c or int(gens[h].get("loy", 50)) < 40:
+			continue
+		if (str(gens[h].city) == str(player.city) or adj[c].has(str(gens[h].city))) and gen_men(h) > hm:
+			hm = gen_men(h)
+			helper = h
+	if helper != "" and hm >= 10:
+		opts.append({"kind": "gen", "g": helper, "n": hm / 2})
+	opts.append({"kind": "none"})
+	reqs().append({"type": "gov_aid", "g": g, "c": c, "threat": city_threat(c), "troops": int(cities[c].troops), "opts": opts})
+	add_log(Lang.t("%s太守%s上书求援。") % [c, g])
+	changed.emit()
+
+
+# 请示上的一条路，写给人看
+func req_opt_text(q: Dictionary, o: Dictionary) -> String:
+	match str(o.kind):
+		"move":
+			return Lang.t("从【%s】调 %d 人过去　（%s 现有 %d）") % [str(o.from), int(o.n), str(o.from), int(cities[str(o.from)].troops) if cities.has(str(o.from)) else 0]
+		"gold":
+			return Lang.t("拨 %d 金，让他就地募 %d 人") % [int(o.gold), int(o.n)]
+		"gen":
+			return Lang.t("派%s带部曲 %d 人前去协防") % [str(o.g), int(o.n)]
+	return Lang.t("“自己想办法。”　（%s忠诚 -3）") % str(q.g)
+
+
+func req_text(q: Dictionary) -> String:
+	var g := str(q.g)
+	var c := str(q.c)
+	return Lang.t("【%s太守 %s 上书】\n\n“%s兵 %d，邻近敌军能来 %d 人，末将已尽力募兵，仍恐不支。\n恳请主公定夺。”\n\n（他忠诚 %d——%s）") % [c, g, c, int(cities[c].troops) if cities.has(c) else 0, int(q.threat), int(gens[g].get("loy", 50)) if gens.has(g) else 0,
+		Lang.t("会死守到底") if gens.has(g) and gov_zeal(g) >= 1.0 else (Lang.t("守得还算尽心") if gens.has(g) and gov_zeal(g) >= 0.7 else Lang.t("未必肯拼命"))]
+
+
+# 你批了第 i 条
+func answer_req(i: int) -> String:
+	if reqs().is_empty():
+		return ""
+	var q: Dictionary = reqs().pop_front()
+	var g := str(q.g)
+	var c := str(q.c)
+	if not gens.has(g) or not cities.has(c) or str(cities[c].f) != "player":
+		return Lang.t("这封上书已经过时了。")
+	var o: Dictionary = q.opts[clampi(i, 0, q.opts.size() - 1)]
+	var out := ""
+	match str(o.kind):
+		"move":
+			var from := str(o.from)
+			var n := mini(int(o.n), maxi(0, int(cities[from].troops) - 10)) if cities.has(from) and str(cities[from].f) == "player" else 0
+			if n <= 0:
+				return Lang.t("%s已无兵可调。") % from
+			var v := vet(from)
+			cities[from].troops = int(cities[from].troops) - n
+			_merge_troops(c, n, v)
+			out = Lang.t("自%s调兵 %d 人增援%s。") % [from, n, c]
+		"gold":
+			if int(player.gold) < int(o.gold):
+				reqs().push_front(q)
+				return Lang.t("府库不足 %d 金。") % int(o.gold)
+			player.gold = int(player.gold) - int(o.gold)
+			_merge_troops(c, mini(int(o.n), maxi(0, int(cities[c].cap) - int(cities[c].troops))), 0.0)
+			out = Lang.t("拨 %d 金，%s在%s募得新兵。") % [int(o.gold), g, c]
+		"gen":
+			var h := str(o.g)
+			if not gens.has(h) or str(gens[h].f) != "player":
+				return Lang.t("%s已不在麾下。") % h
+			var m := mini(int(o.n), gen_men(h))
+			gens[h]["men"] = gen_men(h) - m
+			gens[h].city = c
+			gens[h]["summon"] = false
+			gens[h].erase("post")
+			_convoy_end(h)
+			gens[h].erase("hold")
+			gens[h].erase("follow")
+			_merge_troops(c, m, 1.0)
+			out = Lang.t("%s带部曲 %d 人赶赴%s协防。") % [h, m, c]
+		_:
+			gens[g]["loy"] = maxi(0, int(gens[g].get("loy", 50)) - 3)
+			out = Lang.t("%s领命退下，面有难色。（忠诚 -3，现 %d）") % [g, int(gens[g].loy)]
+	if str(o.kind) != "none":
+		gens[g]["loy"] = mini(100, int(gens[g].get("loy", 50)) + 2)
+		out += Lang.t("\n%s感念主公体恤。（忠诚 +2，现 %d）") % [g, int(gens[g].loy)]
+	add_log(out.split("\n")[0])
+	changed.emit()
+	return out
+
+
+# 敌军兵临你的城下：太守肯出几分力，看忠诚
+func _gov_stand(b: Dictionary) -> void:
+	var c := str(b.to)
+	var g := gov_of(c)
+	if g == "" or str(gens[g].city) != c:
+		return
+	var loy := int(gens[g].get("loy", 50))
+	if loy >= 70:      # 死守：发动城中丁壮上城
+		var extra := int(int(b.def_troops) * 0.12)
+		b.def_troops = int(b.def_troops) + extra
+		_merge_troops(c, extra, 0.0)
+		add_log(Lang.t("%s太守%s发动丁壮 %d 人上城死守。") % [c, g, extra])
+	elif loy < 40:     # 不肯拼命：军心涣散，开战前就散了一批
+		var lost := int(int(b.def_troops) * 0.12)
+		b.def_troops = maxi(6, int(b.def_troops) - lost)
+		cities[c].troops = maxi(6, int(cities[c].troops) - lost)
+		add_log(Lang.t("%s太守%s无心死守，守军散去 %d 人。") % [c, g, lost])
+
 
 func gov_of(c: String) -> String:
 	for g in gens:
@@ -3018,15 +5307,33 @@ func _gens_muster() -> void:
 
 # 在你身边、愿意跟着你走的将领
 func is_follower(g: String) -> bool:
-	return gens.has(g) and gens[g].f == "player" and not is_gov_gen(g) and gens[g].city == player.city and int(gens[g].get("loy", 50)) >= 40
+	return gens.has(g) and gens[g].f == "player" and not is_gov_gen(g) and not is_posted(g) and with_me(g) and int(gens[g].get("loy", 50)) >= 40
+
+
+# 人在你身边：跟着你走的（哪怕你进了别家的城、在野外），或与你同在一城
+func with_me(g: String) -> bool:
+	return gens.has(g) and (gens[g].get("follow", false) or gens[g].city == player.city)
+
+
+# 奉你之命驻守某城，或正在赶去赴任的路上：不随驾、不自己挪窝
+func is_posted(g: String) -> bool:
+	return gens.has(g) and (str(gens[g].get("hold", "")) != "" or gens[g].has("post") or gens[g].has("convoy"))
 
 
 func role_text(g: String) -> String:
 	if is_gov_gen(g):
 		return Lang.t("%s太守（%s）") % [gens[g].gov, Lang.t("伺机进取") if gens[g].get("agg", false) else Lang.t("固守")]
-	if gens[g].get("summon", false) and gens[g].city != player.city:
+	if gens[g].has("convoy"):
+		return convoy_text(g)
+	if gens[g].has("post"):
+		return Lang.t("奉命赶赴%s%s（现于%s）") % [str(gens[g].post.to), Lang.t("就任太守") if gens[g].post.gov else Lang.t("驻守"), gens[g].city]
+	if gens[g].f == "player" and not legion_of(g).is_empty():
+		return Lang.t("%s%s，驻%s") % [legion_name(legion_of(g)), Lang.t("主帅") if str(legion_of(g).leader) == g else Lang.t("部将"), gens[g].city]
+	if str(gens[g].get("hold", "")) != "":
+		return Lang.t("奉命驻守%s") % gens[g].city
+	if gens[g].get("summon", false) and not with_me(g):
 		return Lang.t("奉召赶来（现于%s）") % gens[g].city
-	if gens[g].city == player.city:
+	if with_me(g):
 		return Lang.t("随驾") if is_follower(g) else Lang.t("在%s（心怀不满，不肯随行）") % gens[g].city
 	return Lang.t("自行驻于%s") % gens[g].city
 
@@ -3042,6 +5349,10 @@ func act_appoint(g: String) -> String:
 		gens[cur]["gov"] = ""
 	gens[g]["gov"] = c
 	gens[g]["summon"] = false
+	gens[g].erase("post")
+	_convoy_end(g)
+	gens[g].erase("hold")
+	gens[g].erase("follow")
 	gens[g]["loy"] = mini(100, int(gens[g].get("loy", 50)) + 4)      # 委以重任
 	add_log(Lang.t("你任命%s为%s太守。") % [g, c])
 	changed.emit()
@@ -3062,11 +5373,93 @@ func act_summon(g: String) -> String:
 		return Lang.t("此人不在你麾下。")
 	if is_gov_gen(g):
 		return Lang.t("%s身为太守，须先免职才能调动。") % g
-	if gens[g].city == player.city:
+	if with_me(g) and not is_posted(g):
 		return Lang.t("%s已在你身边。") % g
 	gens[g]["summon"] = true
+	gens[g].erase("post")
+	_convoy_end(g)
+	gens[g].erase("hold")
 	changed.emit()
 	return ""
+
+
+# 远程差遣：令将领去你的某座城驻守或就任太守。每月沿己方城池赶一程，到了自动上任
+func act_post(g: String, c: String, gov: bool) -> String:
+	if not is_lord() or not gens.has(g) or gens[g].f != "player":
+		return Lang.t("此人不在你麾下。")
+	if not cities.has(c) or cities[c].f != "player":
+		return Lang.t("%s不在你手中。") % c
+	var here: String = gens[g].city
+	if here != c and _step_toward(here, c) == "":
+		return Lang.t("从%s到%s没有己方城池相连的路。") % [here, c]
+	_convoy_end(g)
+	gens[g]["gov"] = ""
+	gens[g]["summon"] = false
+	gens[g].erase("hold")
+	gens[g].erase("follow")
+	gens[g]["post"] = {"to": c, "gov": gov}
+	if here == c:
+		_post_arrive(g)
+	else:
+		add_log(Lang.t("你令%s前往%s%s，约 %d 天到。") % [g, c, Lang.t("就任太守") if gov else Lang.t("驻守"), post_days(here, c)])
+		_road_start(g, c, "post")
+	changed.emit()
+	return ""
+
+
+# 沿己方城池从 a 到 b 大约要走几天；走不通返回 -1
+func post_days(a: String, b: String) -> int:
+	var d := 0.0
+	while a != b:
+		var n := _step_toward(a, b)
+		if n == "":
+			return -1
+		d += World.city_pos(a).distance_to(World.city_pos(n))
+		a = n
+	return int(ceil(d / World.BASE_SPEED))
+
+
+# 沿己方城池从 a 到 b 要走几站；走不通返回 -1
+func post_eta(a: String, b: String) -> int:
+	var n := 0
+	while a != b:
+		a = _step_toward(a, b)
+		if a == "":
+			return -1
+		n += 1
+	return n
+
+
+func _post_arrive(g: String) -> void:
+	var po: Dictionary = gens[g].post
+	var c := str(po.to)
+	gens[g].erase("post")
+	_convoy_end(g)
+	if po.gov:
+		var cur := gov_of(c)
+		if cur != "" and cur != g:
+			gens[cur]["gov"] = ""
+		gens[g]["gov"] = c
+		gens[g]["loy"] = mini(100, int(gens[g].get("loy", 50)) + 4)
+		add_log(Lang.t("%s 抵达%s，就任太守。") % [g, c])
+	else:
+		gens[g]["hold"] = c
+		add_log(Lang.t("%s 抵达%s，就地驻守。") % [g, c])
+
+
+# 奉召的将领该奔哪座城：你就在自家城里便是那座，否则是离你眼下位置最近的自家城
+func _muster_city() -> String:
+	if cities.has(str(player.city)) and cities[player.city].f == "player" and player.get("in_city", false):
+		return str(player.city)
+	var at: Vector2 = World.player_pos()
+	var best := ""
+	var bd := INF
+	for c in faction_cities("player"):
+		var d := Vector2(float(cities[c].lon), float(cities[c].lat)).distance_squared_to(at)
+		if d < bd:
+			bd = d
+			best = c
+	return best
 
 
 # 从 a 城沿己方城池走向 b 城的下一站；走不通返回 ""
@@ -3102,24 +5495,61 @@ func _free_gens_month() -> void:
 			else:
 				gens[g].city = gens[g].gov
 			continue
+		if road_party(g) != null:      # 正带队走在路上：由地图上那支队伍说了算
+			continue
+		gens[g].erase("road")
 		var here: String = gens[g].city
 		if not cities.has(here) or cities[here].f != "player":
 			gens[g].city = capital_of("player")
 			continue
+		if gens[g].has("convoy"):
+			_convoy_plan(g)
+			continue
+		if gens[g].has("post"):      # 还没上路（被截回来了、路断过）：再出发
+			var dest := str(gens[g].post.to)
+			if not cities.has(dest) or cities[dest].f != "player":
+				gens[g].erase("post")
+				_convoy_end(g)
+				add_log(Lang.t("%s已失，%s的差遣作罢。") % [dest, g])
+			elif here == dest:
+				_post_arrive(g)
+			elif not _road_start(g, dest, "post"):
+				gens[g].erase("post")
+				_convoy_end(g)
+				add_log(Lang.t("去%s的路断了，%s的差遣作罢。") % [dest, g])
+			continue
+		if str(gens[g].get("hold", "")) != "":
+			if str(gens[g].hold) == here:
+				continue
+			gens[g].erase("hold")
 		var loy := int(gens[g].get("loy", 50))
-		if here == player.city:
+		if with_me(g):      # 在你身边的就一直跟着：你走到哪座自家的城，他的人也算在哪
 			gens[g]["summon"] = false
+			gens[g]["follow"] = true
+			if cities.has(str(player.city)) and cities[player.city].f == "player":
+				gens[g].city = player.city
+			continue
+		if gens[g].get("summon", false):
+			# 奉召：一个月赶三站，奔离你最近的自家城；到了（或无路可通，只好绕道）就归队，你在野外、在别家城里也一样
+			var goal := _muster_city()
+			var hops := post_eta(here, goal) if goal != "" else -1
+			if hops < 0 or hops <= 3:
+				if goal != "":
+					gens[g].city = goal
+				gens[g]["summon"] = false
+				gens[g]["follow"] = true
+				add_log(Lang.t("%s 赶到，随驾听用。") % g)
+			else:
+				for i in 3:
+					gens[g].city = _step_toward(str(gens[g].city), goal)
 			continue
 		var p := 0.7 if loy >= 70 else (0.45 if loy >= 50 else 0.15)
 		if trait_of(g) == "proud":
 			p += 0.1
-		if gens[g].get("summon", false) or rng.randf() < p:
+		if rng.randf() < p:
 			var nxt := _step_toward(here, str(player.city))
 			if nxt != "":
 				gens[g].city = nxt
-				if nxt == player.city:
-					gens[g]["summon"] = false
-					add_log(Lang.t("%s 赶到%s，随驾听用。") % [g, nxt])
 		elif not _is_frontier(here) and rng.randf() < 0.35:
 			# 腹地无事，自行去邻近的边城驻防
 			for n in adj[here]:
@@ -3128,13 +5558,295 @@ func _free_gens_month() -> void:
 					break
 
 
+# ───── 调兵：指定一员将领，把内地的余兵一趟趟带往某座城；人和兵都沿己方城池走 ─────
+
+const CONVOY_MIN := 20      # 少于这些不值得跑一趟
+
+# 这座城挨着交战之敌，或有敌军正扑过来：是前线，兵不外调
+func convoy_front(c: String) -> bool:
+	return not legion_foes(c).is_empty() or city_threat(c) > 0
+
+
+# 调兵时这座城自己要留多少：四面都是自家城留两成（按容量算），挨着别家（没开战）留四成
+func convoy_keep(c: String) -> int:
+	var cap := int(cities[c].cap)
+	for n in adj[c]:
+		if str(cities[n].f) != "player":
+			return cap * 2 / 5
+	return maxi(60, cap / 5)
+
+
+# c 城能抽出多少兵送往 dest
+func convoy_spare(c: String, dest: String) -> int:
+	if c == dest or str(cities[c].f) != "player" or convoy_front(c):
+		return 0
+	return maxi(0, int(cities[c].troops) - convoy_keep(c))
+
+
+# dest 还装得下多少：屯到容量的两倍为止
+func convoy_room(dest: String) -> int:
+	return maxi(0, int(cities[dest].cap) * 2 - int(cities[dest].troops))
+
+
+# 离 here 最近、有余兵可抽的城
+func _convoy_source(here: String, dest: String) -> String:
+	var best := ""
+	var be := 0
+	var bn := 0
+	for c in faction_cities("player"):
+		var n := convoy_spare(c, dest)
+		if n < CONVOY_MIN:
+			continue
+		var e := post_eta(here, c)
+		if e < 0 or post_eta(c, dest) < 0:
+			continue
+		if best == "" or e < be or (e == be and n > bn):
+			best = c
+			be = e
+			bn = n
+	return best
+
+
+func act_convoy(g: String, dest: String) -> String:
+	if not is_lord() or not gens.has(g) or gens[g].f != "player" or str(gens[g].get("held", "")) != "":
+		return Lang.t("此人不在你麾下。")
+	if is_gov_gen(g):
+		return Lang.t("%s身为太守，须先免职才能调动。") % g
+	if not legion_of(g).is_empty():
+		return Lang.t("%s已在%s中。") % [g, legion_name(legion_of(g))]
+	if not cities.has(dest) or cities[dest].f != "player":
+		return Lang.t("%s不在你手中。") % dest
+	var here: String = gens[g].city
+	if here != dest and _step_toward(here, dest) == "":
+		return Lang.t("从%s到%s没有己方城池相连的路。") % [here, dest]
+	_convoy_end(g)
+	gens[g]["summon"] = false
+	gens[g].erase("post")
+	gens[g].erase("hold")
+	gens[g].erase("follow")
+	gens[g]["convoy"] = {"to": dest, "men": 0, "vet": 0.0, "from": "", "total": 0, "idle": false}
+	add_log(Lang.t("【调兵】你令%s把内地的余兵陆续带往%s。") % [g, dest])
+	_convoy_plan(g)
+	changed.emit()
+	return ""
+
+
+func act_convoy_stop(g: String) -> String:
+	if not gens.has(g) or not gens[g].has("convoy"):
+		return ""
+	_convoy_end(g)
+	add_log(Lang.t("【调兵】你令%s停止调兵。") % g)
+	changed.emit()
+	return ""
+
+
+# 卸下调兵的差事：手上带着的兵就地并入所在的城
+func _convoy_end(g: String) -> void:
+	if not gens.has(g):
+		return
+	_road_stop(g)
+	if not gens[g].has("convoy"):
+		return
+	var cv: Dictionary = gens[g].convoy
+	var here := str(gens[g].city)
+	if int(cv.men) > 0 and cities.has(here) and str(cities[here].f) == "player":
+		_merge_troops(here, int(cv.men), float(cv.vet))
+	gens[g].erase("convoy")
+
+
+func convoy_text(g: String) -> String:
+	var cv: Dictionary = gens[g].convoy
+	if int(cv.men) > 0:
+		return Lang.t("调兵：正带 %d 人自%s往%s（刚过%s），累计已送 %d") % [int(cv.men), str(cv.from), str(cv.to), gens[g].city, int(cv.total)]
+	if cv.get("idle", false):
+		return Lang.t("调兵往%s：眼下内地无余兵可调（或%s已屯满），在%s待命；累计已送 %d") % [str(cv.to), str(cv.to), gens[g].city, int(cv.total)]
+	return Lang.t("调兵往%s：正去内地收拢余兵（刚过%s），累计已送 %d") % [str(cv.to), gens[g].city, int(cv.total)]
+
+
+func _convoy_deliver(g: String) -> void:
+	var cv: Dictionary = gens[g].convoy
+	_merge_troops(str(cv.to), int(cv.men), float(cv.vet))
+	cv.total = int(cv.total) + int(cv.men)
+	add_log(Lang.t("【调兵】%s自%s带兵 %d 抵%s，%s现有守军 %d。") % [g, str(cv.from), int(cv.men), str(cv.to), str(cv.to), int(cities[cv.to].troops)])
+	cv.men = 0
+
+
+# 下一步去哪：手上有兵就送去目的地，没兵就去最近的有余兵的城收；都没有就原地待命
+func _convoy_plan(g: String) -> void:
+	var cv: Dictionary = gens[g].convoy
+	var dest := str(cv.to)
+	if not cities.has(dest) or str(cities[dest].f) != "player":
+		_convoy_end(g)
+		add_log(Lang.t("%s已失，%s的差遣作罢。") % [dest, g])
+		return
+	var here := str(gens[g].city)
+	if int(cv.men) > 0 and here == dest:
+		_convoy_deliver(g)
+	var target := dest
+	if int(cv.men) == 0:
+		var room := convoy_room(dest)
+		target = _convoy_source(here, dest) if room >= CONVOY_MIN else ""
+		if target == here:
+			var n := mini(convoy_spare(here, dest), room)
+			cities[here].troops = int(cities[here].troops) - n
+			cv.men = n
+			cv.vet = vet(here)
+			cv.from = here
+			target = dest
+	cv.idle = target == ""
+	if target == "":
+		_road_stop(g)
+	elif not _road_start(g, target, "convoy"):      # 路断了：兵先放在这里
+		if int(cv.men) > 0:
+			_merge_troops(here, int(cv.men), float(cv.vet))
+			cv.men = 0
+			add_log(Lang.t("【调兵】去%s的路断了，%s把兵留在了%s。") % [dest, g, here])
+		cv.idle = true
+		_road_stop(g)
+
+
+# ───── 路上的队伍：调兵、赴任的将领带着兵在地图上一城一城地走，看得见，也会被截 ─────
+
+func road_party(g: String):
+	for p in World.parties:
+		if p.kind == "convoy" and not p.gens.is_empty() and str(p.gens[0]) == g:
+			return p
+	return null
+
+
+# 带在路上的兵（不算将领自己的部曲）
+func road_load(p: Dictionary) -> int:
+	var g := str(p.gens[0])
+	return int(gens[g].convoy.men) if gens.has(g) and gens[g].has("convoy") else 0
+
+
+func _road_sync(p: Dictionary) -> void:
+	var g := str(p.gens[0])
+	var n := road_load(p)
+	p.men = gen_men(g) + n
+	p.vet = (float(gens[g].convoy.vet) * n + 1.0 * gen_men(g)) / float(maxi(1, int(p.men))) if n > 0 else 1.0
+
+
+# 从将领所在的城出发，沿己方城池去 to；已经在路上就改个去向
+func _road_start(g: String, to: String, tag: String) -> bool:
+	var here := str(gens[g].city)
+	var hop := _step_toward(here, to)
+	if hop == "":
+		return false
+	var p = road_party(g)
+	if p == null:
+		p = World.add("convoy", "player", "", World.city_pos(here), 0, {"home": here, "gens": [g], "mounted": int(gens[g].war) >= 80})
+	p["to"] = to
+	p["hop"] = hop
+	p["tag"] = tag
+	gens[g]["road"] = true
+	_road_sync(p)
+	return true
+
+
+func _road_stop(g: String) -> void:
+	var p = road_party(g)
+	if p != null:
+		World.remove(p)
+	gens[g].erase("road")
+
+
+# 走到了下一座城
+func road_reached(p: Dictionary) -> void:
+	var g := str(p.gens[0])
+	var c := str(p.hop)
+	p.home = c
+	gens[g].city = c
+	if c != str(p.to):
+		var nx := _step_toward(c, str(p.to))
+		if nx == "":
+			road_blocked(p)
+		else:
+			p.hop = nx
+		return
+	if gens[g].has("convoy"):
+		_convoy_plan(g)
+		if road_party(g) != null:
+			_road_sync(road_party(g))
+	elif gens[g].has("post"):
+		_post_arrive(g)
+	else:
+		_road_stop(g)
+	changed.emit()
+
+
+# 前头那座城丢了，或路断了：退回刚离开的城；连那座也丢了，带的兵就散了
+func road_blocked(p: Dictionary) -> void:
+	var g := str(p.gens[0])
+	var home := str(p.home)
+	var n := road_load(p)
+	if cities.has(home) and str(cities[home].f) == "player":
+		gens[g].city = home
+		if n > 0:
+			_merge_troops(home, n, float(gens[g].convoy.vet))
+			gens[g].convoy.men = 0
+			add_log(Lang.t("【调兵】前路被断，%s带兵退回%s。") % [g, home])
+		_road_stop(g)      # 差事还在：下个月看情形再走
+	else:
+		gens[g].city = capital_of("player")
+		if n > 0:
+			gens[g].convoy.men = 0
+			notices.append(Lang.t("【败报】\n\n%s带的 %d 人前后两座城都丢了，进退无路，兵都散了。%s只身逃回%s。") % [g, n, g, str(gens[g].city)])
+		gens[g].erase("post")
+		_convoy_end(g)
+	changed.emit()
+
+
+# 路上撞见了敌军或山贼：按兵力、统率了结。赢了接着走；输了带的兵散尽，将领退回刚离开的城
+func road_clash(p: Dictionary, o: Dictionary) -> void:
+	var g := str(p.gens[0])
+	var who: String = World.label(o)
+	var load := road_load(p)
+	var ret := gen_men(g)
+	var mine: float = World.strength(p) * (1.0 + int(gens[g].lead) / 150.0) * rng.randf_range(0.8, 1.2)
+	var theirs: float = World.strength(o) * (1.0 + (best_lead(o.gens) / 150.0 if not o.get("gens", []).is_empty() else 0.0)) * rng.randf_range(0.8, 1.2)
+	var what := Lang.t("调兵队") if gens[g].has("convoy") else Lang.t("一行")
+	if mine >= theirs:
+		var loss := mini(int(int(o.men) * 0.3), load + ret - 1)
+		var l1 := int(loss * load / float(maxi(1, load + ret)))
+		if load > 0:
+			gens[g].convoy.men = load - l1
+		gens[g]["men"] = maxi(0, ret - (loss - l1))
+		if o.kind == "army":
+			o.men = int(o.men) - int(int(p.men) * 0.4)
+			o.b.att_troops = int(o.men)
+			o.cool = 3.0
+			if int(o.men) < 20:
+				World.remove(o)
+		else:
+			World.remove(o)
+		_road_sync(p)
+		add_log(Lang.t("【截击】%s的%s在%s附近遇上%s（%d 人），击退来敌，折了 %d 人。") % [g, what, str(p.home), who, int(o.men), loss])
+	else:
+		var hit := int(int(p.men) * 0.25)
+		o.men = maxi(3, int(o.men) - hit)
+		if o.kind == "army":
+			o.b.att_troops = int(o.men)
+		o.cool = 3.0
+		gens[g]["men"] = ret / 2
+		gens[g]["loy"] = maxi(0, int(gens[g].get("loy", 50)) - 2)
+		var home := str(p.home)
+		gens[g].city = home if cities.has(home) and str(cities[home].f) == "player" else capital_of("player")
+		if load > 0:      # 带的兵折一半，剩下的跟着退进城
+			_merge_troops(str(gens[g].city), load / 2, float(gens[g].convoy.vet))
+			gens[g].convoy.men = 0
+		_road_stop(g)
+		notices.append(Lang.t("【败报】\n\n%s的%s在%s附近被%s（%d 人）截住，寡不敌众。\n带的 %d 人折了一半，部曲也折了一半，余部随%s退回%s。") % [g, what, home, who, int(o.men), load, g, str(gens[g].city)])
+	changed.emit()
+
+
 # 你亲自出征时谁跟着去：本城的太守留守，其余将领按忠诚决定；邻城的忠心之将也可能赶来
 # 返回 [随征, 推托不去]
 func _campaign_gens(c: String) -> Array:
 	var joined: Array = []
 	var declined: Array = []
 	for g in city_gens(c):
-		if is_gov_gen(g):
+		if is_gov_gen(g) or is_posted(g):
 			continue
 		var loy := int(gens[g].get("loy", 50))
 		var p := 1.0 if loy >= 60 else (0.75 if loy >= 40 else 0.3)
@@ -3146,7 +5858,7 @@ func _campaign_gens(c: String) -> Array:
 		if cities[n].f != "player":
 			continue
 		for g in city_gens(n):
-			if not is_gov_gen(g) and int(gens[g].get("loy", 50)) >= 60 and rng.randf() < 0.5:
+			if not is_gov_gen(g) and not is_posted(g) and int(gens[g].get("loy", 50)) >= 60 and rng.randf() < 0.5:
 				gens[g].city = c
 				joined.append(g)
 	joined.sort_custom(func(a, b): return int(gens[a].war) + int(gens[a].lead) > int(gens[b].war) + int(gens[b].lead))
@@ -3156,6 +5868,11 @@ func _campaign_gens(c: String) -> Array:
 # 每月：收税；忠诚朝底线滑落；离心者出走
 func _court_month() -> void:
 	player.gold = int(player.gold) + income()
+	var ctax := 0
+	for c in faction_cities("player"):
+		ctax += city_tax(c)
+	book("tax", ctax)
+	book("vrent", income() - ctax)
 	for g in my_gens():
 		var loy := int(gens[g].get("loy", 50))
 		var fl := loyalty_floor(g)
@@ -3176,9 +5893,10 @@ func _court_month() -> void:
 				add_log(Lang.t("%s 弃你而去，投了%s。") % [g, fname(cities[dest].f)])
 				notices.append(Lang.t("【将领出走】\n\n%s 对你心怀不满，连夜出奔，投了%s。\n（忠诚过低。可在“将领与俘虏”中赏赐。）") % [g, fname(cities[dest].f)])
 			else:
-				gens[g].f = ""
-				add_log(Lang.t("%s 挂印而去。") % g)
-				notices.append(Lang.t("【将领出走】\n\n%s 对你心怀不满，挂印而去。") % g)
+				gens[g]["from"] = ""
+				var to3 := _settle(g, "player")
+				add_log(Lang.t("%s 挂印而去，投了%s。") % [g, fname(to3)])
+				notices.append(Lang.t("【将领出走】\n\n%s 对你心怀不满，挂印而去，投了%s。") % [g, fname(to3)])
 
 
 # 胜败牵动军心
@@ -3229,14 +5947,19 @@ func check_rank() -> void:
 		var rk: Array = DB.RANKS[int(player.rank)]
 		add_log(Lang.t("%s 晋升为%s。") % [player.name, rk[0]])
 		var extra := ""
+		bond_add(my_lord(), 3)
 		if player.f != "":
-			var got := grant_squad(10 + int(player.rank) * 4)
+			var got := grant_squad(10 + int(player.rank) * 4 + maxi(0, bond(my_lord()) / 10))
 			if got > 0:
 				extra = Lang.t("\n主公拨给你新兵 %d 名。") % got
+		if player.f != "" and bond(my_lord()) >= 0:
+			var fv := _grant_fief()
+			if fv != "":
+				extra += Lang.t("\n主公把【%s】封给了你：每月租税 %d 金。") % [fv, fief_rent(fv)]
 		if int(player.rank) == DB.LEAD_RANK:
-			extra = Lang.t("\n从此可自行领兵出征，不必再看上官脸色。")
+			extra += Lang.t("\n从此可自行领兵出征，不必再看上官脸色。")
 		elif int(player.rank) == DB.RANKS.size() - 1:
-			extra = Lang.t("\n亲自领兵攻下一城，即可受封太守。")
+			extra += Lang.t("\n亲自领兵攻下一城，即可受封太守。")
 		notices.append(Lang.t("积功晋升：【%s】\n\n可带亲兵 %d 人。%s") % [rk[0], squad_cap(), extra])
 
 
@@ -3307,6 +6030,21 @@ func _dispatch_report(b: Dictionary, r: Dictionary, own_idea: bool) -> void:
 		txt = Lang.t("【捷报】\n\n%s %s率兵 %d 自%s出征，攻克%s的【%s】！\n入城之兵 %d。") % [chief, how, int(b.att_troops), b.from, dn, b.to, int(cities[b.to].troops)]
 		if not last_captured.is_empty():
 			txt += Lang.t("\n俘获：%s（到“将领与俘虏”中发落）") % "、".join(last_captured)
+		# 太守自己打下来的城：他移镇新的前线，旧城交给留守的人
+		if own_idea and gens.has(chief) and is_gov_gen(chief) and cities.has(str(b.to)) and str(cities[str(b.to)].f) == "player":
+			var old := str(gens[chief].gov)
+			gens[chief]["gov"] = str(b.to)
+			gens[chief].city = str(b.to)
+			var heir := ""
+			for g2 in city_gens(old):
+				if g2 != chief and not is_gov_gen(g2) and int(gens[g2].get("loy", 50)) >= 40 and (heir == "" or int(gens[g2].lead) > int(gens[heir].lead)):
+					heir = g2
+			if heir != "":
+				gens[heir]["gov"] = old
+				txt += Lang.t("\n\n%s移镇【%s】，继续经营前线；%s由%s留守，接任太守。") % [chief, str(b.to), old, heir]
+			else:
+				txt += Lang.t("\n\n%s移镇【%s】，继续经营前线；%s眼下没有太守，可另行任命。") % [chief, str(b.to), old]
+			add_log(Lang.t("%s移镇%s。") % [chief, str(b.to)])
 	else:
 		txt = Lang.t("【败报】\n\n%s %s率兵 %d 自%s进攻%s的【%s】，不克而还。\n残兵 %d 退回%s。") % [chief, how, int(b.att_troops), b.from, dn, b.to, int(r.att_left), b.from]
 	notices.append(txt)
@@ -3325,6 +6063,8 @@ func act_dispatch(target: String) -> String:
 	var ld := dispatch_gens(c)
 	if ld.is_empty():
 		return Lang.t("%s城中没有肯领命的将领。\n（忠诚 40 以上的将领才会替你带兵；可把人召到身边。）") % c
+	if factions.has(str(cities[target].f)) and not at_war("player", str(cities[target].f)):
+		return Lang.t("你并未与%s开战。先到“外交”里宣战。") % fname(str(cities[target].f))
 	add_log(Lang.t("你命%s自%s出兵，进攻%s。") % [ld[0], c, target])
 	_send_army(c, target, ld, false)
 	notices.append(Lang.t("%s领命，率军自%s开拔，进攻【%s】。\n\n大军行至城下方才开战，胜负自有战报。") % [ld[0], c, target])
@@ -3358,7 +6098,7 @@ func _gov_campaigns() -> void:
 		var best := ""
 		for n in adj[c]:
 			var f := str(cities[n].f)
-			if f == "player" or allied(f):
+			if f == "player" or allied(f) or (factions.has(f) and not at_war("player", f)):
 				continue
 			var x := odds(c, n, ld)
 			if x > need:
@@ -3383,13 +6123,25 @@ func dip(f: String) -> Dictionary:
 
 
 func allied(f: String) -> bool:
-	return player.f == "player" and f != "player" and factions.has(f) and player.get("diplo", {}).has(f) and int(player.diplo[f].pact) > 0
-
-
-func _rel_add(f: String, d: int) -> void:
 	if player.f != "player" or f == "player" or not factions.has(f):
+		return false
+	if bound("player", f):
+		return true      # 宗主与附属国：互不攻伐、互相救援，与盟友同
+	return player.get("diplo", {}).has(f) and int(player.diplo[f].pact) > 0
+
+
+# 你个人与一家势力的关系：做君主时是邦交，在野、在人麾下时是你自己结下的恩怨
+func _rel_add(f: String, d: int) -> void:
+	if f == "" or f == "player" or f == str(player.f) or not factions.has(f):
 		return
-	dip(f).rel = clampi(int(dip(f).rel) + d, -100, 100)
+	var was := int(dip(f).rel)
+	dip(f).rel = clampi(was + d, -100, 100)
+	var now := int(dip(f).rel)
+	if now != was and player.get("started", false):
+		var note := ""
+		if str(player.f) == "" and now <= GRUDGE and was > GRUDGE:
+			note = Lang.t("——它开始通缉你了")
+		add_log(Lang.t("与%s一家的关系 %s%d（现 %d·%s）%s") % [fname(f), "+" if now > was else "", now - was, now, rel_name(now), note])
 
 
 func rel_name(v: int) -> String:
@@ -3458,6 +6210,8 @@ func act_envoy_gift(f: String) -> String:
 		return Lang.t("军资不足（送礼需 100 金）。")
 	player.gold = int(player.gold) - 100
 	_rel_add(f, 15)
+	if overlord(f) == "player":
+		factions[f]["vloy"] = mini(100, vassal_loy(f) + 5)
 	add_log(Lang.t("你遣使向%s送礼。") % fname(f))
 	changed.emit()
 	return ""
@@ -3471,6 +6225,7 @@ func act_ally(f: String) -> String:
 		return Lang.t("%s刚回绝过你，%d 个月后再议。") % [fname(f), int(d.cool)]
 	var renew := allied(f)
 	if rng.randf() < ally_chance(f):
+		make_peace("player", f, 1, true)
 		d.pact = PACT_MONTHS
 		d.rel = maxi(int(d.rel), 40)
 		add_log(Lang.t("你与%s%s，为期两年。") % [fname(f), Lang.t("续盟") if renew else Lang.t("结盟")])
@@ -3542,21 +6297,485 @@ func _ally_aid(b: Dictionary) -> void:
 
 func plan_attack(f: String) -> Array:
 	var best: Array = []
-	var best_score := 0.95
+	var best_score := 0.85
 	for c in faction_cities(f):
-		var t := int(cities[c].troops)
-		if t < 100 or c == player.gov:
+		var pl := plan_from(f, c)
+		if not pl.is_empty() and float(pl[1]) > best_score:
+			best_score = float(pl[1])
+			best = [c, pl[0]]
+	return best
+
+
+# 从 c 城出兵打哪座邻城最有把握：[目标, 胜算]；没有可打的返回 []。
+# extra：另外会来的援兵；share：府库的钱几路大军分着用；leaders：领兵的将（不给就看城里的）；skip：这些城别家军团已经在打
+func plan_from(f: String, c: String, extra := 0, share := 1, leaders: Array = [], skip: Array = []) -> Array:
+	var t := int(cities[c].troops)
+	if t < 100 or c == player.gov:
+		return []
+	var force := t * 0.65 + extra
+	if f != "player":      # 算上府库能临阵募来的兵
+		force += minf(force, treasury(f) * 0.5 / RECRUIT_COST / maxi(1, share))
+	var pa := force * (1.0 + best_lead(city_gens(c) if leaders.is_empty() else leaders) / 150.0)
+	var best: Array = []
+	for n in adj[c]:
+		if cities[n].f == f or (cities[n].f == "player" and allied(f)) or skip.has(n):
 			continue
-		var pa := t * 0.65 * (1.0 + best_lead(city_gens(c)) / 150.0)
+		if str(cities[n].f) != "" and factions.has(str(cities[n].f)) and not at_war(f, str(cities[n].f)):
+			continue      # 没有宣战的不打
+		var pd := maxf(float(cities[n].troops), 6.0) * (1.0 + best_lead(city_gens(n)) / 150.0) * 1.15
+		var score := pa / pd
+		if best.is_empty() or score > float(best[1]):
+			best = [n, score]
+	return best
+
+
+# ───────────── 军团：几员将领合为一军，各守一条战线，自己找仗打 ─────────────
+
+var legion_max := 8          # 一家至多同时有几个军团（大国才到得了这个数）
+
+# 军团数上限：不到 3 城 1 个，不到 7 城 2 个，7 城 3 个，此后每多 10 城添 1 个，封顶 legion_max
+func legion_cap(n_cities: int) -> int:
+	if n_cities < 3:
+		return 1
+	if n_cities < 7:
+		return 2
+	return mini(legion_max, 3 + (n_cities - 7) / 10)
+
+var ai_legions := true      # 关掉就回到每家每月至多一路出兵（推演对照用）
+const LEGION_REST := 2      # 吃了败仗歇几个月
+
+func legions(f: String) -> Array:
+	return factions[f].get("legions", []) if factions.has(f) else []
+
+
+func legion_of(g: String) -> Dictionary:
+	if not gens.has(g):
+		return {}
+	for lg in legions(str(gens[g].f)):
+		if lg.gens.has(g) and (str(gens[g].f) != "player" or str(gens[g].get("hold", "")) == str(lg.base)):      # 你另有差遣（召回、改派）就算离了军团
+			return lg
+	return {}
+
+
+func legion_name(lg: Dictionary) -> String:
+	return Lang.t("%s军团") % str(lg.leader)
+
+
+# 这一家能编进军团的将领：不是君主、不是太守、没被俘、还没编入别的军团；能打的在前
+func _legion_free(f: String) -> Array:
+	var taken := {}
+	for lg in legions(f):
+		for g in lg.gens:
+			taken[g] = true
+	var out: Array = []
+	for g in gens:
+		if str(gens[g].f) == f and g != lord_of(f) and not is_gov_gen(g) and str(gens[g].get("held", "")) == "" and not taken.has(g) \
+				and cities.has(str(gens[g].city)) and str(cities[gens[g].city].f) == f:
+			out.append(g)
+	out.sort_custom(func(a, b): return int(gens[a].war) + int(gens[a].lead) * 2 > int(gens[b].war) + int(gens[b].lead) * 2)
+	return out
+
+
+# 与交战之敌接壤的己方城（战线），兵多的在前
+func war_fronts(f: String) -> Array:
+	var out: Array = []
+	for c in faction_cities(f):
+		if c == player.gov:
+			continue
 		for n in adj[c]:
-			if cities[n].f == f or (cities[n].f == "player" and allied(f)):
+			var o := str(cities[n].f)
+			if o != f and (o == "" or not factions.has(o) or at_war(f, o)) and not (o == "player" and allied(f)):
+				out.append(c)
+				break
+	out.sort_custom(func(a, b): return int(cities[a].troops) > int(cities[b].troops))
+	return out
+
+
+func _legion_army(f: String, lg: Dictionary):
+	for p in World.parties:
+		if p.kind == "army" and str(p.f) == f and int(p.get("legion", -1)) == int(lg.id):
+			return p
+	return null
+
+
+# 每月：整编军团（阵亡被俘的除名，没了主将就另推一人，无仗可打就解散），再让每个军团各自出兵
+func _legion_month(f: String) -> void:
+	if not factions[f].has("legions"):
+		factions[f]["legions"] = []
+	var ls: Array = factions[f].legions
+	var warring := not wars_of(f).is_empty()
+	for lg in ls.duplicate():
+		lg.gens = lg.gens.filter(func(g): return gens.has(g) and str(gens[g].f) == f and str(gens[g].get("held", "")) == "" and not is_gov_gen(g) and g != lord_of(f))
+		var marching: bool = _legion_army(f, lg) != null
+		if lg.gens.is_empty() or (not warring and not marching):
+			ls.erase(lg)
+			continue
+		if not lg.gens.has(lg.leader):
+			lg.leader = lg.gens[0]
+		lg.rest = maxi(0, int(lg.get("rest", 0)) - 1)
+	if not warring:
+		return
+	var want := legion_cap(faction_cities(f).size())
+	var fronts := war_fronts(f)
+	var based := {}
+	for lg in ls:
+		based[str(lg.base)] = true
+	# 新编：战线上还没有军团驻着的城，挑最能打的将去领一军
+	for c in fronts:
+		if ls.size() >= want:
+			break
+		if based.has(c):
+			continue
+		var free := _legion_free(f)
+		if free.is_empty():
+			break
+		var mine: Array = free.slice(0, 3 if free.size() >= 3 * (want - ls.size()) else (2 if free.size() >= 2 * (want - ls.size()) else 1))
+		factions[f]["leg_n"] = int(factions[f].get("leg_n", 0)) + 1
+		var lg := {"id": int(factions[f].leg_n), "leader": mine[0], "gens": mine, "base": c, "rest": 0}
+		for g in mine:
+			gens[g].city = c
+		ls.append(lg)
+		based[c] = true
+		if _legion_news(f):
+			add_log(Lang.t("【军团】%s以%s为帅，统%s，屯于%s。") % [fname(f), str(lg.leader), "、".join(mine.slice(1)) if mine.size() > 1 else Lang.t("本部兵马"), c])
+	# 出兵：各军团自己看自己那条战线
+	var hit: Array = []      # 已有军团在打的城
+	for p in World.parties:
+		if p.kind == "army" and str(p.f) == f:
+			hit.append(str(p.b.to))
+	for lg in ls:
+		if _legion_army(f, lg) != null or int(lg.rest) > 0:
+			continue
+		var base := str(lg.base)
+		if not cities.has(base) or str(cities[base].f) != f or not fronts.has(base):
+			# 驻地丢了，或这里已不是前线：移防到没有军团的战线上去
+			var moved := false
+			for c in fronts:
+				if not based.has(c):
+					based.erase(base)
+					lg.base = c
+					based[c] = true
+					for g in lg.gens:
+						gens[g].city = c
+					moved = true
+					break
+			if not moved and (not cities.has(base) or str(cities[base].f) != f):
+				lg.base = capital_of(f) if capital_of(f) != "" else faction_cities(f)[0]
+			continue
+		if rng.randf() > (0.5 if treasury(f) >= 60 else 0.15):
+			continue
+		# 邻近各城可抽调来会的兵
+		var aid: Array = []
+		var extra := 0
+		for n in adj[base]:
+			if str(cities[n].f) == f and int(cities[n].troops) >= 90 and not based.has(n) and n != player.gov and aid.size() < 2:
+				aid.append(n)
+				extra += int(int(cities[n].troops) * 0.35)
+		var pl := plan_from(f, base, extra, ls.size(), lg.gens, hit)
+		if pl.is_empty():
+			pl = plan_from(f, base, extra, ls.size(), lg.gens)      # 只剩别的军团在打的城：合击
+		if pl.is_empty() or float(pl[1]) <= 0.85:
+			continue
+		var cost := int(int(cities[base].troops) * 0.65 * MARCH_COST)
+		if treasury(f) < cost:
+			continue
+		factions[f]["gold"] = treasury(f) - cost
+		for n in aid:
+			var take := int(int(cities[n].troops) * 0.35)
+			var v := vet(n)
+			cities[n].troops = int(cities[n].troops) - take
+			_merge_troops(base, take, v)
+		for g in lg.gens:
+			gens[g].city = base
+		var target := str(pl[0])
+		var army: Dictionary = launch_army(base, target, lg.gens.duplicate())
+		army["legion"] = int(lg.id)
+		army["legion_name"] = legion_name(lg)
+		army.b["legion"] = int(lg.id)
+		hit.append(target)
+		_army_levy(f, army, ls.size())
+		if _legion_news(f) and not (is_lord() and str(cities[target].f) == "player"):
+			add_log(Lang.t("【军团】%s%s %d 人自%s出兵，进攻%s。") % [fname(f), legion_name(lg), int(army.men), base, target])
+		_army_sent(f, army, base)
+
+
+# ───── 你的军团：诏令几员将领合为一军，从一座边城出发讨伐一家；军资自理，不够了向你伸手 ─────
+
+const LEGION_SIZE := 4
+
+func my_legions() -> Array:
+	return legions("player") if is_lord() else []
+
+
+func my_legion(id: int) -> Dictionary:
+	for lg in my_legions():
+		if int(lg.id) == id:
+			return lg
+	return {}
+
+
+# c 城挨着哪几家正与你交战的势力
+func legion_foes(c: String) -> Array:
+	var out: Array = []
+	if cities.has(c):
+		for n in adj[c]:
+			var o := str(cities[n].f)
+			if o != "player" and factions.has(o) and at_war("player", o) and not out.has(o):
+				out.append(o)
+	return out
+
+
+# 可作军团驻地的边城：挨着交战之敌（给了 foe 就只算挨着这一家的）
+func legion_bases(foe := "") -> Array:
+	var out: Array = []
+	for c in faction_cities("player"):
+		var fs := legion_foes(c)
+		if (foe == "" and not fs.is_empty()) or fs.has(foe):
+			out.append(c)
+	return out
+
+
+func _legion_station(g: String, c: String) -> void:
+	gens[g]["gov"] = ""
+	gens[g]["summon"] = false
+	gens[g].erase("post")
+	_convoy_end(g)
+	gens[g].erase("follow")
+	gens[g]["hold"] = c
+	gens[g].city = c
+
+
+func act_legion_form(g: String, base: String, foe: String) -> String:
+	if not is_lord() or not gens.has(g) or gens[g].f != "player" or str(gens[g].get("held", "")) != "":
+		return Lang.t("此人不在你麾下。")
+	if is_gov_gen(g):
+		return Lang.t("%s身为太守，守土有责；先免去太守之职再编军团。") % g
+	if not legion_of(g).is_empty():
+		return Lang.t("%s已在%s中。") % [g, legion_name(legion_of(g))]
+	if my_legions().size() >= legion_cap(faction_cities("player").size()):
+		return Lang.t("以你现在的疆土，至多节制 %d 个军团。") % legion_cap(faction_cities("player").size())
+	if not cities.has(base) or cities[base].f != "player":
+		return Lang.t("%s不在你手中。") % base
+	if not legion_foes(base).has(foe):
+		return Lang.t("%s并不与交战中的%s接壤。") % [base, fname(foe)]
+	if not factions.player.has("legions"):
+		factions.player["legions"] = []
+	factions.player["leg_n"] = int(factions.player.get("leg_n", 0)) + 1
+	var lg := {"id": int(factions.player.leg_n), "leader": g, "gens": [g], "base": base, "foe": foe, "gold": 0, "rest": 0, "asked": -99}
+	factions.player.legions.append(lg)
+	_legion_station(g, base)
+	add_log(Lang.t("【军团】你诏令%s为帅，屯兵%s，讨伐%s。") % [g, base, fname(foe)])
+	changed.emit()
+	return ""
+
+
+func act_legion_join(g: String, id: int) -> String:
+	var lg := my_legion(id)
+	if lg.is_empty() or not gens.has(g) or gens[g].f != "player" or str(gens[g].get("held", "")) != "":
+		return Lang.t("此人不在你麾下。")
+	if is_gov_gen(g):
+		return Lang.t("%s身为太守，守土有责；先免去太守之职再编军团。") % g
+	if not legion_of(g).is_empty():
+		return Lang.t("%s已在%s中。") % [g, legion_name(legion_of(g))]
+	if lg.gens.size() >= LEGION_SIZE:
+		return Lang.t("%s已有 %d 员将，满编了。") % [legion_name(lg), LEGION_SIZE]
+	lg.gens.append(g)
+	_legion_station(g, str(lg.base))
+	add_log(Lang.t("【军团】%s编入%s，赴%s听用。") % [g, legion_name(lg), str(lg.base)])
+	changed.emit()
+	return ""
+
+
+func act_legion_fund(id: int, n: int) -> String:
+	var lg := my_legion(id)
+	if lg.is_empty():
+		return ""
+	if int(player.gold) < n:
+		return Lang.t("府库不足 %d 金。") % n
+	player.gold = int(player.gold) - n
+	lg.gold = int(lg.gold) + n
+	book("legion", -n)
+	changed.emit()
+	return ""
+
+
+# 解散：军资缴回府库，将领留在驻地驻守
+func act_legion_disband(id: int) -> String:
+	var lg := my_legion(id)
+	if lg.is_empty():
+		return ""
+	if _legion_army("player", lg) != null:
+		return Lang.t("%s正在征途，回师之后才能解散。") % legion_name(lg)
+	_legion_end(lg, Lang.t("【军团】你下诏解散%s，诸将留驻%s。") % [legion_name(lg), str(lg.base)])
+	changed.emit()
+	return ""
+
+
+func _legion_end(lg: Dictionary, why: String) -> void:
+	if int(lg.gold) > 0:
+		player.gold = int(player.gold) + int(lg.gold)
+		book("legion", int(lg.gold))
+	factions.player.legions.erase(lg)
+	add_log(why)
+
+
+func legion_text(lg: Dictionary) -> String:
+	var st := Lang.t("整军待发")
+	var army = _legion_army("player", lg)
+	if army != null:
+		st = Lang.t("正率 %d 人进攻%s") % [int(army.men), str(army.b.to)]
+	elif not at_war("player", str(lg.foe)):
+		st = Lang.t("两家已罢兵，按兵不动")
+	elif int(lg.get("rest", 0)) > 0:
+		st = Lang.t("新败休整（还要 %d 个月）") % int(lg.rest)
+	elif str(lg.get("why", "")) != "":
+		st = str(lg.why)
+	return Lang.t("【%s】讨伐%s　驻%s（守军 %d）
+将领：%s
+军资 %d 金　%s") % [legion_name(lg), fname(str(lg.foe)), str(lg.base),
+		int(cities[lg.base].troops) if cities.has(str(lg.base)) else 0, "、".join(lg.gens), int(lg.gold), st]
+
+
+func _legion_rebase(lg: Dictionary, c: String) -> void:
+	lg.base = c
+	for g in lg.gens:
+		if gens.has(g) and gens[g].f == "player":
+			_legion_station(g, c)
+
+
+# 每月：各军团自己找仗打。军资够就开拔、募兵；不够就上书请款
+func _my_legion_month() -> void:
+	if not is_lord():
+		return
+	for lg in my_legions().duplicate():
+		var army = _legion_army("player", lg)
+		if army != null:
+			continue
+		var base := str(lg.base)
+		lg.gens = lg.gens.filter(func(g): return gens.has(g) and gens[g].f == "player" and str(gens[g].get("held", "")) == "" and not is_gov_gen(g) and str(gens[g].get("hold", "")) == base)
+		if lg.gens.is_empty():
+			_legion_end(lg, Lang.t("【军团】%s已无将可领，就此解散。") % legion_name(lg))
+			continue
+		if not lg.gens.has(lg.leader):
+			lg.leader = lg.gens[0]
+		var foe := str(lg.foe)
+		if not factions.has(foe) or faction_cities(foe).is_empty():
+			_legion_end(lg, Lang.t("【军团】%s已亡，%s功成解散，诸将留驻%s。") % [fname(foe), legion_name(lg), base])
+			continue
+		lg["why"] = ""
+		if not at_war("player", foe):
+			continue
+		lg.rest = maxi(0, int(lg.get("rest", 0)) - 1)
+		if int(lg.rest) > 0:
+			continue
+		# 驻地丢了、或这里已碰不到敌人：移到挨着敌人的边城去
+		if not cities.has(base) or cities[base].f != "player" or not legion_foes(base).has(foe):
+			var best := ""
+			var best_d := 9999
+			for c in legion_bases(foe):
+				var d := post_eta(base, c) if cities.has(base) and cities[base].f == "player" else 0
+				if d < 0:
+					d = 99
+				if d < best_d:
+					best_d = d
+					best = c
+			if best != "":
+				_legion_rebase(lg, best)
+				add_log(Lang.t("【军团】%s移驻%s，继续讨伐%s。") % [legion_name(lg), best, fname(foe)])
+			else:
+				lg["why"] = Lang.t("与%s已不接壤，无路进兵") % fname(foe)
+				if not cities.has(base) or cities[base].f != "player":
+					_legion_rebase(lg, capital_of("player") if capital_of("player") != "" else faction_cities("player")[0])
+			continue
+		var troops := int(cities[base].troops)
+		if troops < 100:
+			lg["why"] = Lang.t("%s守军不足百人，无兵可带") % base
+			continue
+		var force := int(troops * 0.65)
+		var mult := 1.0 + best_lead(lg.gens) / 150.0
+		var target := ""
+		var need := 0.0
+		for n in adj[base]:
+			if str(cities[n].f) != foe:
 				continue
 			var pd := maxf(float(cities[n].troops), 6.0) * (1.0 + best_lead(city_gens(n)) / 150.0) * 1.15
-			var score := pa / pd
-			if score > best_score:
-				best_score = score
-				best = [c, n]
-	return best
+			if target == "" or pd < need:
+				need = pd
+				target = n
+		var levy := maxi(0, int(ceil(need * 1.05 / mult)) - force)      # 要有一成以上的胜算才动
+		if levy > force:
+			lg["why"] = Lang.t("%s守备太强，啃不动，等%s多屯些兵") % [target, base]
+			continue
+		var cost := int(force * MARCH_COST) + int(levy * RECRUIT_COST)
+		if int(lg.gold) < cost:
+			lg["why"] = Lang.t("欲攻%s，军资尚缺 %d 金") % [target, cost - int(lg.gold)]
+			var pending := false
+			for o in offers():
+				if str(o.kind) == "legion" and int(o.id) == int(lg.id):
+					pending = true
+			if not pending and mstamp() - int(lg.get("asked", -99)) >= 3:
+				lg["asked"] = mstamp()
+				offers().append({"kind": "legion", "f": "", "id": int(lg.id), "gold": int(ceil((cost - int(lg.gold)) / 50.0)) * 50, "to": target, "levy": levy})
+			continue
+		lg.gold = int(lg.gold) - cost
+		var extra := mini(int(int(lg.gold) * 0.5 / RECRUIT_COST), force - levy)      # 余钱再多募些，稳一点
+		lg.gold = int(lg.gold) - int(extra * RECRUIT_COST)
+		_rel_add(foe, -5)
+		var p: Dictionary = launch_army(base, target, lg.gens.duplicate())
+		p.men = int(p.men) + levy + extra
+		p.b.att_troops = int(p.men)
+		p["legion"] = int(lg.id)
+		p["legion_name"] = legion_name(lg)
+		p.b["legion"] = int(lg.id)
+		add_log(Lang.t("【军团】%s率 %d 人（新募 %d）自%s出兵，进攻%s的%s。") % [legion_name(lg), int(p.men), levy + extra, base, fname(foe), target])
+
+
+# 这一家的军团动向要不要报给你：你自己这一家，或正与你这一家交战的
+func _legion_news(f: String) -> bool:
+	return player.started and str(player.f) != "" and (f == str(player.f) or at_war(f, str(player.f)))
+
+
+# 府库里的余钱拿来临阵募兵：守城的兵有定数，出征的兵看钱袋子——有钱的一家才啃得动硬城
+func _army_levy(f: String, army: Dictionary, share := 1) -> void:
+	var levy := mini(int(treasury(f) * 0.5 / RECRUIT_COST / maxi(1, share)), int(army.men))
+	if levy > 0:
+		army.men = int(army.men) + levy
+		army.b.att_troops = int(army.men)
+		factions[f]["gold"] = treasury(f) - int(levy * RECRUIT_COST)
+
+
+func _army_sent(f: String, army: Dictionary, from: String) -> void:
+	_summon_check(army)
+	if is_lord() and cities.has(str(army.b.to)) and str(cities[army.b.to].f) == "player":
+		add_log(Lang.t("【敌袭】%s军 %d 人自%s出兵，直奔你的%s！") % [fname(f), int(army.men), from, str(army.b.to)])
+
+
+# 军团打完一仗：胜了全军进驻新城、以此为新的驻地接着打；败了回原驻地休整
+func _legion_after(b: Dictionary, att_won: bool) -> void:
+	var f := str(b.att_f)
+	for lg in legions(f):
+		if int(lg.id) != int(b.get("legion", -1)):
+			continue
+		if att_won and cities.has(str(b.to)) and str(cities[b.to].f) == f:
+			lg.base = str(b.to)
+			for g in lg.gens:
+				if gens.has(g) and str(gens[g].f) == f and str(gens[g].get("held", "")) == "":
+					gens[g].city = str(b.to)
+		else:
+			lg.rest = LEGION_REST
+		if f == "player":
+			var won: bool = att_won and str(lg.base) == str(b.to)
+			for g in lg.gens:
+				if gens.has(g) and gens[g].f == "player":
+					gens[g]["loy"] = clampi(int(gens[g].get("loy", 50)) + (3 if won else -1), 0, 100)
+					if won:
+						gens[g]["hold"] = str(b.to)
+			if won:
+				var spoil := 60 * int(cities[b.to].get("size", 1))      # 破城所获，充作军资
+				lg.gold = int(lg.gold) + spoil
+				notices.append(Lang.t("【捷报】\n\n%s攻克%s的【%s】！\n入城之兵 %d，缴获 %d 金充作军资。全军移驻%s，继续进兵。") % [legion_name(lg), fname(str(b.def_f)), str(b.to), int(cities[b.to].troops), spoil, str(b.to)])
+			else:
+				notices.append(Lang.t("【败报】\n\n%s攻【%s】不克，退回%s休整 %d 个月。") % [legion_name(lg), str(b.to), str(lg.base), LEGION_REST])
 
 
 # 时间流逝 days 天：部队行军，跨月时做月末结算。有战事或遭遇要你决断时提前停下
@@ -3601,27 +6820,36 @@ func _month_tick() -> void:
 		if year == 0:      # 没有公元 0 年
 			year = 1
 		_arrivals()
-	for c in cities:
-		var t := int(cities[c].troops)
-		if t < int(cities[c].cap):
-			_merge_troops(c, mini(int(cities[c].cap), t + 3 + int(t * 0.03)) - t, 0.0)      # 新补的都是新兵
+	_realm_economy()
 	for c in cities:      # 各地又有人肯应募了
 		var vmax := 20 + int(cities[c].size) * 20
 		cities[c]["vol"] = mini(vmax, int(cities[c].get("vol", 10 + int(cities[c].size) * 10)) + 6 + int(cities[c].size) * 6)
 	for v in villages:
-		villages[v]["vol"] = mini(36, int(villages[v].get("vol", 20)) + 12)
+		villages[v]["vol"] = mini(int(36 * pros(v) / 50.0), int(villages[v].get("vol", 20)) + int(12 * pros(v) / 50.0))      # 村子越富，肯应募的越多
 	if player.started:
+		_book_roll()
 		player.hp = mini(100, int(player.hp) + 8)
 		if is_lord():
 			_court_month()
 			_free_gens_month()
 			_gens_muster()
+			_gov_month()
 			_diplo_month()
 			_gov_campaigns()
+			_tribute_month()
+			_trade_month()
+			_vassal_loy_month()
+			_my_legion_month()
+			_diplo_offers()
 		elif is_gov():
-			player.gold = int(player.gold) + 100
+			_diplo_month()
+			player.gold = int(player.gold) + stipend()
+			book("stipend", stipend())
 		elif player.f != "":
-			player.gold = int(player.gold) + 5 + int(player.rank) * 5
+			_diplo_month()
+			# 俸禄随主公的交情浮动：仇视减半，莫逆翻倍
+			player.gold = int(player.gold) + stipend()
+			book("stipend", stipend())
 			if not autopilot:      # 在别人麾下：每月按人头拨七成的口粮（驮得动才领得走）
 				var ration := mini(int(ceil(food_per_day() * 21.0)), maxi(0, cargo_cap() - cargo_used()))
 				if ration > 0:
@@ -3629,17 +6857,46 @@ func _month_tick() -> void:
 						player["goods"] = {}
 					player.goods["grain"] = grain() + ration
 					add_log(Lang.t("主公拨下口粮 %d 份。") % ration)
+	if player.started and str(player.f) == "":
+		_diplo_month()      # 在野：与各家的私怨也会慢慢淡下去
+	plog("month", plog_state())
+	_war_month()
+	_vassal_month()
+	_fief_month()
+	_held_month()
+	if player.started:
+		_pay_wages()      # 先入账、后发饷：当月的税、俸禄、食邑都到手了再扣
 	for f in factions.keys():
 		if f == "player" or not factions.has(f):
 			continue
-		if rng.randf() > 0.13:
+		if faction_cities(f).is_empty():
+			continue
+		if ai_legions:
+			_legion_month(f)      # 有将可用的一家：编成军团，各线各打各的
+		if not legions(f).is_empty():
+			continue
+		# 无将可编的：府库有钱、又在交战，就不断出兵去打；没钱只能偶尔出兵
+		if wars_of(f).is_empty() or rng.randf() > (0.5 if treasury(f) >= 60 else 0.15):
 			continue
 		var plan := plan_attack(f)
 		if plan.is_empty():
 			continue
 		if c_busy(plan[0], plan[1]):
 			continue
-		launch_army(plan[0], plan[1])
+		var cost := int(int(cities[plan[0]].troops) * 0.65 * MARCH_COST)      # 开拔要钱：粮秣、赏赐
+		if treasury(f) < cost:
+			continue
+		factions[f]["gold"] = treasury(f) - cost
+		var army: Dictionary = _campaign(f, plan[0], plan[1]) if (faction_cities(f).size() >= 3 and rng.randf() < 0.4) else launch_army(plan[0], plan[1])
+		_army_levy(f, army)
+		_army_sent(f, army, plan[0])
+	if my_lord() != "" and bond(my_lord()) <= -50:      # 主公容不下你了
+		var ex := my_lord()
+		add_log(Lang.t("%s 被%s逐出军中。") % [player.name, ex])
+		notices.append(Lang.t("【逐出】\n\n%s对你忍无可忍（交情 %d·%s），一纸军令把你逐出军中。\n\n你成了在野之身；军衔与随军还在，可另投明主。") % [ex, bond(ex), bond_name(bond(ex))])
+		player["summon"] = {}
+		player.f = ""
+		player.gov = ""
 	_border_cache.clear()
 	check_victory()
 	if pending_battle == null:
@@ -3806,6 +7063,9 @@ func load_game(n := -1) -> bool:
 	for v in data.get("villages", {}):
 		if villages.has(v):
 			villages[v]["vol"] = int(data.villages[v].get("vol", 20))
+			for k in ["pros", "owner", "raided"]:
+				if data.villages[v].has(k):
+					villages[v][k] = data.villages[v][k]
 	factions = data.factions
 	cities = data.cities
 	gens = data.gens
@@ -3839,6 +7099,11 @@ func load_game(n := -1) -> bool:
 			if old_sh != "" and str(player.eq[k]) == "":
 				player.eq[k] = old_sh
 				old_sh = ""
+	if int(data.player.get("troop_v", 0)) < 2:      # 旧存档：三级以上的老兵当时没有路线可选，都算走第一条
+		for e in player.squad:
+			if level_of(int(e.xp)) >= 3 and not e.has("br"):
+				e["br"] = 0
+		player["troop_v"] = 2
 	if not data.player.has("pos"):      # 旧存档：人就在所在的城里
 		player["pos"] = []
 		player["in_city"] = true

@@ -39,7 +39,9 @@ func _process(d: float) -> bool:
 		var g0: int = int(G.player.gold)
 		var gr0: int = G.grain()
 		G.advance(7.0)
-		check(w > 0 and int(G.player.gold) == g0 - w, "七天发一次饷：%d 金" % w)
+		check(w > 0 and int(G.player.gold) == g0, "军饷不再七天一发")
+		G._pay_wages()
+		check(int(G.player.gold) == g0 - w, "月初发一次饷：%d 金" % w)
 		check(G.grain() < gr0 and G.food_days() >= 0, "粮在吃：%d → %d 份" % [gr0, G.grain()])
 		# 断粮、欠饷：士气掉，有人开小差
 		G.player.goods.erase("grain")

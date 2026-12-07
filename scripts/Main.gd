@@ -18,10 +18,17 @@ var first_btn: Button = null
 var stick_cd := 0.0
 var sel_slot := 0
 var sel_gen := ""
+var sel_peer := ""
+var world_tab := 0      # 天下形势：0 战与和 / 1 人脉恩怨
+var sel_wf := ""
+var sel_wp := ""
 var gift_focus := ""
 var side_scroll: ScrollContainer
 var keep_scroll := -1
+var legion_base := ""       # 组建军团：已选定的出发城（挨着不止一家敌国时还要再选讨伐谁）
 var kill_confirm := ""
+var diplo_more := false      # 外交页：正看着“更多手段”
+var post_mode := ""      # 正在给所选将领挑去处："hold" 驻守 / "gov" 太守
 var sel_f := ""
 var break_confirm := ""
 var del_confirm := 0
@@ -33,8 +40,8 @@ var legend: RichTextLabel
 var trade_focus := ""
 var inv_win = null         # 装备与买卖的窗口
 # 募兵、将领、外交、存档、容貌：各开一个居中的窗口（内容仍由原来的函数填，只是换了地方）
-const INV_MODES := {"bag": "inv", "shop": "shop", "trade": "trade", "spoils": "spoils", "char": "char", "party": "squad", "prisoners": "pris"}
-const WIN_MODES := {"city": "", "arena": "擂台", "tavern": "酒肆", "hire": "募兵", "court": "将领与俘虏", "diplo": "外交", "saves": "存档与读档", "face": "容貌"}
+const INV_MODES := {"bag": "inv", "shop": "shop", "trade": "trade", "spoils": "spoils", "char": "char", "party": "squad", "prisoners": "pris", "econ": "econ"}
+const WIN_MODES := {"city": "", "arena": "擂台", "tavern": "酒肆", "hire": "募兵", "court": "将领与俘虏", "peers": "主公与同僚", "world": "天下形势", "camp": "营中事务", "diplo": "外交", "saves": "系统", "face": "容貌"}
 var list_win: Control = null
 var win_title: Label
 var win_left: VBoxContainer
@@ -59,6 +66,7 @@ var face_spin := 0.0
 
 
 func _ready() -> void:
+	Game.plog("session", {"scenario": str(Game.scenario), "started": bool(Game.player.get("started", false)), "lang": str(Lang.lang)})
 	theme = Game.theme
 	mouse_filter = Control.MOUSE_FILTER_IGNORE      # 鼠标点在空处时交给底下的三维地图
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -185,7 +193,7 @@ func _build() -> void:
 	bar_info.add_theme_color_override("font_color", Color("#ffd98a"))
 	bar_info.clip_text = true
 	hb.add_child(bar_info)
-	for spec in [["人物 C", "char"], ["行囊 I", "bag"], ["部曲 P", "party"], ["俘虏", "prisoners"], ["将领 K", "court"], ["外交 L", "diplo"], ["存档", "saves"]]:
+	for spec in [["人物 C", "char"], ["行囊 I", "bag"], ["部曲 P", "party"], ["收支 B", "econ"], ["俘虏", "prisoners"], ["将领 K", "court"], ["外交 L", "diplo"], ["扎营 T", "camp"], ["形势 M", "world"], ["系统", "saves"]]:
 		var bb := Button.new()
 		bb.text = Lang.fix(Lang.t(str(spec[0])))
 		bb.custom_minimum_size = Vector2(84, 38)
@@ -284,6 +292,7 @@ func _btn(text: String, cb: Callable, enabled := true) -> Button:
 	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if Lang.en() else TextServer.AUTOWRAP_ARBITRARY
 	if Lang.en():
 		b.add_theme_font_size_override("font_size", 16)
+	b.pressed.connect(func(): Game.plog("btn", {"t": text.substr(0, 40), "mode": mode}))
 	b.pressed.connect(cb)
 	actions.add_child(b)
 	if first_btn == null and enabled:
@@ -293,6 +302,8 @@ func _btn(text: String, cb: Callable, enabled := true) -> Button:
 
 func _do(result: String) -> void:
 	mode = ""
+	if result != "":
+		Game.plog("result", {"t": result.replace("\n", " ").substr(0, 80)})
 	if result != "":
 		Game.notices.append(result)
 	refresh()
@@ -344,17 +355,26 @@ func _route_lists() -> void:
 		hb.add_theme_constant_override("separation", 24)
 		hb.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		vb.add_child(hb)
+		# 左栏：上面的画像和说明多了就上下滚，底下的按钮始终露在外头
+		var lcol := VBoxContainer.new()
+		lcol.custom_minimum_size = Vector2(456, 640)
+		lcol.add_theme_constant_override("separation", 10)
+		hb.add_child(lcol)
+		var lsc := ScrollContainer.new()
+		lsc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		lsc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		lcol.add_child(lsc)
 		win_left = VBoxContainer.new()
 		win_left.custom_minimum_size = Vector2(440, 0)
 		win_left.add_theme_constant_override("separation", 12)
-		hb.add_child(win_left)
+		lsc.add_child(win_left)
 		win_pic = CenterContainer.new()
 		win_left.add_child(win_pic)
 		var wh := _label(win_left, 17, Color("#ffe9b0"))
 		wh.custom_minimum_size = Vector2(430, 0)
 		win_acts = VBoxContainer.new()
 		win_acts.add_theme_constant_override("separation", 6)
-		win_left.add_child(win_acts)
+		lcol.add_child(win_acts)
 		var sc := ScrollContainer.new()
 		sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 		sc.follow_focus = true
@@ -386,6 +406,8 @@ func _route_lists() -> void:
 
 
 func _set_mode(m: String) -> void:
+	if m != mode:
+		Game.plog("mode", {"to": m, "from": mode})
 	if mode == "spoils" and m != "spoils":      # 离开战场：没带走的留在原地
 		Game.spoils_done()
 	if m == "":
@@ -409,6 +431,7 @@ func _open_win() -> void:
 	if inside or Game.trade_caravan >= 0:
 		avail.append("trade")
 	avail.append("squad")
+	avail.append("econ")
 	avail.append("pris")
 	if mode == "spoils":
 		avail = ["spoils", "char", "inv", "squad", "pris"]
@@ -451,6 +474,10 @@ func refresh() -> void:
 		var eq: Dictionary = p.eq
 		me_lbl.text += Lang.fix(Lang.t("\n随身 %s\n盔 %s　甲 %s　胫 %s　骑 %s") % [Game.hand_names(), Game.item_name(str(eq.get("head", ""))), Game.item_name(str(eq.armor)), Game.item_name(str(eq.get("boots", ""))), Game.item_name(str(eq.horse))])
 		me_lbl.text += Lang.fix(Lang.t("\n统率 %d　随军 %d / %d") % [int(p.get("lead", 10)), Game.squad_size(), Game.squad_cap()])
+		if Game.my_lord() != "":
+			me_lbl.text += Lang.fix(Lang.t("\n主公 %s：%s（%d）") % [Game.my_lord(), Game.bond_name(Game.bond(Game.my_lord())), Game.bond(Game.my_lord())])
+		if Game.summon_text() != "":
+			me_lbl.text += "\n" + Lang.fix(Game.summon_text())
 	else:
 		me_lbl.text = Lang.fix(Lang.t("一介布衣，尚未从军。"))
 
@@ -473,7 +500,7 @@ func refresh() -> void:
 		city_lbl.text = Lang.fix(Lang.t("点击地图上的城池查看详情。\n滚轮缩放，按住拖动。"))
 
 	var trav: bool = _travelling()
-	side_panel.visible = not p.started or ["attack", "transfer", "capital"].has(mode)
+	side_panel.visible = not p.started or ["attack", "transfer", "capital", "post"].has(mode)
 	bar.visible = p.started and (trav or mode != "" or p.get("in_city", false))
 	prompt_lbl.visible = trav
 	if p.started:
@@ -514,6 +541,12 @@ func refresh() -> void:
 		_build_face()
 	elif mode == "court":
 		_build_court()
+	elif mode == "peers":
+		_build_peers()
+	elif mode == "world":
+		_build_world()
+	elif mode == "camp":
+		_build_camp()
 	elif mode == "diplo":
 		_build_diplo()
 	elif mode == "capital":
@@ -521,12 +554,56 @@ func refresh() -> void:
 		for n in Game.capital_choices("player"):
 			if n != cur:
 				map.targets.append(n)
-		hint_lbl.text = Lang.fix(Lang.t("现在的国都：%s。\n国都只能设在你最大的城池里，迁都耗时一月，你也随之移驾。\n国都若被攻破，还有一场殿堂之战可以翻盘。") % cur)
+		hint_lbl.text = Lang.fix(Lang.t("现在的国都：%s。\n国都只能设在你最大的城池里，迁都耗时五天，你也随之移驾。\n国都若被攻破，还有一场殿堂之战可以翻盘。") % cur)
 		if map.targets.is_empty():
 			hint_lbl.text += Lang.fix(Lang.t("\n（没有别的城可选：最大的城只有%s）") % cur)
 		for n in map.targets:
 			_btn(Lang.t("迁都【%s】　%s 兵%d") % [n, ["", Lang.t("小城"), Lang.t("中城"), Lang.t("大城")][int(Game.cities[n].size)], int(Game.cities[n].troops)], _on_city.bind(n))
 		_btn(Lang.t("取消"), func(): _set_mode(""))
+	elif mode == "post":
+		if not Game.is_lord() or not Game.gens.has(sel_gen) or Game.gens[sel_gen].f != "player":
+			_set_mode.call_deferred("court")
+		elif post_mode == "legion2":
+			hint_lbl.text = Lang.fix(Lang.t("%s为帅，自【%s】出兵。\n这里挨着不止一家敌国——讨伐哪一家？") % [sel_gen, legion_base])
+			_btn(Lang.t("取消　（Esc）"), func(): _set_mode("court"))
+			for fo in Game.legion_foes(legion_base):
+				_btn(Lang.t("讨伐%s　（%d 城）") % [Game.fname(fo), Game.faction_cities(fo).size()], func():
+					mode = "court"
+					_court_keep(Game.act_legion_form(sel_gen, legion_base, fo)))
+		elif post_mode == "legion":
+			hint_lbl.text = Lang.fix(Lang.t("在地图上点一座边城（亮圈的），%s就以此为驻地组建军团。\n只能选挨着交战之敌的己方城。军团带走驻地六成半的守军，自己找仗打；军资不够会向你请饷。") % sel_gen)
+			_btn(Lang.t("取消　（Esc）"), func(): _set_mode("court"))
+			for n in Game.legion_bases():
+				map.targets.append(n)
+				if map.targets.size() > 6:
+					continue
+				var fs: Array = Game.legion_foes(n).map(func(x): return Game.fname(x))
+				_btn(Lang.t("【%s】兵%d　邻%s") % [n, int(Game.cities[n].troops), "、".join(fs)], _on_city.bind(n))
+		else:
+			var at: String = Game.gens[sel_gen].city
+			var gm: bool = post_mode == "gov"
+			var rows: Array = []
+			for n in Game.cities:
+				if Game.cities[n].f == "player":
+					var eta: int = Game.post_days(at, n)
+					if eta >= 0 and not (gm and Game.gov_of(n) == sel_gen):
+						rows.append([eta, n])
+			rows.sort_custom(func(a, b): return a[0] < b[0])
+			hint_lbl.text = Lang.fix(Lang.t("在地图上点你的一座城（亮圈的），令%s前往%s。\n%s现于%s，带着部曲沿己方城池在地图上行军，到了自动上任；路上可能被敌军、山贼截击。可拖动、缩放地图。") % [sel_gen, Lang.t("就任太守") if gm else Lang.t("驻守"), sel_gen, at])
+			if post_mode == "convoy":
+				rows = rows.filter(func(r): return Game.convoy_front(r[1])) + rows.filter(func(r): return not Game.convoy_front(r[1]))      # 前线的城排前面
+				hint_lbl.text = Lang.fix(Lang.t("在地图上点你的一座城（亮圈的），%s就把内地的余兵一趟趟带到这里。\n只抽不挨着交战之敌的城：四面都是自家城的留两成，挨着别家的留四成，其余带走；队伍在地图上行军，路上可能被敌军、山贼截击。目的地屯到容量两倍为止，下令停止之前一直跑。") % sel_gen)
+			if rows.size() > 6:
+				hint_lbl.text += Lang.fix(Lang.t("\n下面只列最近的 6 座，其余 %d 座请在地图上点。") % (rows.size() - 6))
+			_btn(Lang.t("取消　（Esc）"), func(): _set_mode("court"))      # 放最上面：城多时列表会顶出屏幕
+			for r in rows:
+				var n: String = r[1]
+				map.targets.append(n)
+				if map.targets.size() > 6:      # 城多了右栏放不下：远的只在地图上选
+					continue
+				var gv: String = Game.gov_of(n)
+				_btn(Lang.t("【%s】兵%d 邻敌%d%s　%s") % [n, int(Game.cities[n].troops), Game.city_threat(n), (" ★" + gv) if gv != "" else "",
+					Lang.t("本城") if r[0] == 0 else Lang.t("约 %d 天") % r[0]], _on_city.bind(n))
 	elif mode != "":
 		var c: String = p.city
 		for n in Game.adj[c]:
@@ -535,7 +612,7 @@ func refresh() -> void:
 				map.targets.append(n)
 			elif mode == "transfer" and own:
 				map.targets.append(n)
-		hint_lbl.text = Lang.fix({"attack": Lang.t("遣将：由城中将领带兵去打，大军在地图上行军，到了按兵力、统率、训练度结算。\n太守还可在“将领与俘虏”中令其伺机进取，自己找仗打。") if Game.is_lord() else Lang.t("向本城主将请战：准了就由主将发兵，你出城随军同去。"),
+		hint_lbl.text = Lang.fix({"attack": Lang.t("遣将：由城中将领带兵去打，大军在地图上行军，到了按兵力、统率、训练度结算。\n太守还可在“将领与俘虏”中令其伺机进取，自己找仗打。") if Game.is_lord() else Lang.t("向本城主将请战：准了就由主将发兵，你出城随军同去。\n没开战的邻国打不得——可以进言劝主公宣战（一个月一次）。"),
 			"transfer": Lang.t("点击相邻的己方城池，调去一半兵力。")}[mode])
 		if map.targets.is_empty():
 			hint_lbl.text += Lang.fix(Lang.t("\n（没有可选的城池）"))
@@ -547,6 +624,10 @@ func refresh() -> void:
 				var ld: Array = Game.dispatch_gens(c)
 				_btn(Lang.t("遣%s攻【%s】　%s 兵%d（%s）") % [ld[0] if not ld.is_empty() else Lang.t("将"), n, Game.fname(Game.cities[n].f) + ally_tag, int(Game.cities[n].troops),
 					Game.odds_text(Game.odds(c, n, ld))], _on_city.bind(n), not ld.is_empty() and ally_tag == "")
+			elif Game.factions.has(str(Game.cities[n].f)) and not Game.at_war(str(p.f), str(Game.cities[n].f)):
+				var uf := str(Game.cities[n].f)
+				var uc: float = Game.urge_chance(uf)
+				_btn(Lang.t("【%s】属%s，两家未开战——进言：劝主公向%s宣战　（%s，约 %d%%）") % [n, Game.fname(uf), Game.fname(uf), Game.chance_text(uc), roundi(uc * 100)], func(): _do(Game.act_urge_war(uf)), uc > 0.0)
 			else:
 				_btn(Lang.t("请战：进攻【%s】　%s 兵%d") % [n, Game.fname(Game.cities[n].f), int(Game.cities[n].troops)], _on_city.bind(n))
 		if mode == "attack" and Game.is_lord() and Game.dispatch_gens(c).is_empty():
@@ -560,13 +641,14 @@ func refresh() -> void:
 		if not Game.in_village():      # 城镇菜单的左边：这座城的情形
 			hint_lbl.text = city_lbl.text + "\n\n" + hint_lbl.text
 
-	var n_show := 5
+	var n_show := 7
 	var all_lines: Array = Game.log_lines
 	if Lang.en():
 		all_lines = all_lines.filter(func(x): return not Lang.is_chinese_sentence(str(x)))
 	var lines: Array = all_lines.slice(maxi(0, all_lines.size() - n_show))
 	log_lbl.text = Lang.fix("\n".join(lines))
 	map.selected = selected
+	map.block_tip = _win_key() != "" or INV_MODES.has(mode) or msg_overlay != null
 	map.queue_redraw()
 	# 天下大势：各家城数
 	var counts := {}
@@ -600,6 +682,13 @@ func _build_court() -> void:
 		txt += Lang.t("\n\n【%s】武 %d　统 %d　现于%s\n性格 %s：%s") % [sel_gen, int(gg.war), int(gg.lead), gg.city, tr[0], Lang.t(str(tr[1]))]
 		if mine.has(sel_gen):
 			txt += Lang.t("\n%s\n忠诚 %d（无人过问会滑向 %d）") % [Game.role_text(sel_gen), int(gg.get("loy", 50)), Game.loyalty_floor(sel_gen)]
+			if Game.is_gov_gen(sel_gen) and Game.cities.has(str(gg.gov)):
+				var pc: float = Game.city_pressure(str(gg.gov))
+				txt += Lang.t("\n%s守军 %d，邻敌能来 %d 人——防务%s；每月截本城税 %d%% 募兵") % [str(gg.gov), int(Game.cities[str(gg.gov)].troops), Game.city_threat(str(gg.gov)),
+					Lang.t("太平") if pc < 0.8 else (Lang.t("吃紧") if pc < 1.3 else Lang.t("危急")), roundi((0.2 if pc < 0.8 else (0.5 if pc < 1.3 else 0.8)) * Game.gov_zeal(sel_gen) * 100)]
+			txt += Lang.t("\n封地：%s") % ("、".join(Game.fiefs_of(sel_gen)) if not Game.fiefs_of(sel_gen).is_empty() else Lang.t("无"))
+			if not Game.legion_of(sel_gen).is_empty():
+				txt += "\n" + Game.legion_text(Game.legion_of(sel_gen))
 			if int(gg.get("loy", 50)) < 30:
 				txt += Lang.t("\n⚠ 忠诚过低，随时可能出走。")
 		else:
@@ -607,7 +696,8 @@ func _build_court() -> void:
 			var p1: float = Game.recruit_chance(sel_gen, true)
 			txt += Lang.t("\n招降：%s（约 %d%%）　重金：%s（约 %d%%）\n招募金谈成才付，没谈成不花钱。") % [Game.chance_text(p0), roundi(p0 * 100), Game.chance_text(p1), roundi(p1 * 100)]
 	else:
-		txt += Lang.t("\n\n点一个人物查看详情。\n太守（★）留守本城，令其“伺机进取”后见有胜算会自己出兵；其余将领自己行动：或赶来随驾、与你一同出征，或去守边。\n忠诚每月向各人的底线滑落 1 点，打胜仗 +3，赏赐立升；低于 25 可能出走。")
+		txt += Lang.t("\n\n点一个人物查看详情。\n太守（★）留守本城，按防务压力截本城的税自己募兵，顶不住会上书求援；肯出几分力看忠诚。令其“伺机进取”后见有胜算会自己出兵；其余将领自己行动：或赶来随驾、与你一同出征，或去守边。\n忠诚每月向各人的底线滑落 1 点，打胜仗 +3，赏赐立升；低于 25 可能出走。")
+	post_mode = ""
 	hint_lbl.text = Lang.fix(txt)
 	var focus_btn: Button = null
 	if sel_gen != "":
@@ -626,6 +716,14 @@ func _build_court() -> void:
 	for g in mine:
 		var loy := int(Game.gens[g].get("loy", 50))
 		var where := ("★" + str(Game.gens[g].gov) + (Lang.t("·进取") if Game.gens[g].get("agg", false) else "")) if Game.is_gov_gen(g) else (Lang.t("随驾") if Game.is_follower(g) else str(Game.gens[g].city))
+		if Game.gens[g].has("convoy"):
+			where = Lang.t("调兵") + "→" + str(Game.gens[g].convoy.to)
+		elif Game.gens[g].has("post"):
+			where = str(Game.gens[g].city) + "→" + str(Game.gens[g].post.to)
+		elif not Game.legion_of(g).is_empty():
+			where = Game.legion_name(Game.legion_of(g)) + "·" + str(Game.gens[g].city)
+		elif str(Game.gens[g].get("hold", "")) != "":
+			where = Lang.t("驻守") + str(Game.gens[g].city)
 		var lc := Color("#ff8a7a") if loy < 30 else (Color("#ffe08a") if loy < 50 else Color("#b8e6a0"))
 		var rb := _trow([[g, 130], [str(int(Game.gens[g].war)), 44], [str(int(Game.gens[g].lead)), 44], [str(Game.gen_men(g)), 64], [Game.trait_name(g), 80], [str(loy), 60, lc], [where, 190]], _pick_gen.bind(g), g == sel_gen)
 		if g == sel_gen:
@@ -643,16 +741,43 @@ func _build_court() -> void:
 		if mine.has(g):
 			var here: String = Game.gens[g].city
 			_sel_btn(Lang.t("赏 50"), _gift_one.bind(g), gold >= 50 and int(Game.gens[g].get("loy", 50)) < 100)
+			var pick: String = Game.enfeoff_pick(g)
+			_sel_btn((Lang.t("封【%s】给他　（忠诚 +15，此村租税归他）") % pick) if pick != "" else Lang.t("没有直辖的村子可封"), func(): _court_keep(Game.act_enfeoff(g)), pick != "")
+			if not Game.fiefs_of(g).is_empty():
+				_sel_btn(Lang.t("收回封地【%s】　（忠诚 -25）") % str(Game.fiefs_of(g)[-1]), func(): _court_keep(Game.act_revoke(g)))
+			_sel_btn(Lang.t("派往某城驻守…"), func():
+				post_mode = "hold"
+				_set_mode("post"))
+			_sel_btn(Lang.t("派往某城任太守…"), func():
+				post_mode = "gov"
+				_set_mode("post"))
 			if Game.is_gov_gen(g):
 				_sel_btn(Lang.t("令其固守（现：伺机进取）") if Game.gens[g].get("agg", false) else Lang.t("令其伺机进取（现：固守）"), func(): _court_keep(Game.act_stance(g)))
 				_sel_btn(Lang.t("免去%s太守之职") % Game.gens[g].gov, func(): _court_keep(Game.act_dismiss(g)))
 			else:
-				var cur: String = Game.gov_of(here)
-				_sel_btn(Lang.t("任命为【%s】太守%s") % [here, Lang.t("（接替%s）") % cur if cur != "" else ""], func(): _court_keep(Game.act_appoint(g)))
-				if here != Game.player.city:
+				var lg: Dictionary = Game.legion_of(g)
+				if not lg.is_empty():
+					var lid := int(lg.id)
+					for amt in [100, 500]:
+						_sel_btn(Lang.t("拨给军资 %d 金") % amt, func(): _court_keep(Game.act_legion_fund(lid, amt)), gold >= amt)
+					_sel_btn(Lang.t("解散%s　（军资缴回府库）") % Game.legion_name(lg), func(): _court_keep(Game.act_legion_disband(lid)))
+				else:
+					_sel_btn(Lang.t("诏令组建军团，讨伐敌国…") if not Game.legion_bases().is_empty() else Lang.t("组建军团：眼下没有挨着交战之敌的边城"), func():
+						post_mode = "legion"
+						_set_mode("post"), not Game.legion_bases().is_empty() and Game.my_legions().size() < Game.legion_cap(Game.faction_cities("player").size()))
+					for l2 in Game.my_legions().slice(0, 3):
+						var l2id := int(l2.id)
+						_sel_btn(Lang.t("编入%s　（驻%s，讨%s）") % [Game.legion_name(l2), str(l2.base), Game.fname(str(l2.foe))], func(): _court_keep(Game.act_legion_join(g, l2id)), l2.gens.size() < Game.LEGION_SIZE)
+					if Game.gens[g].has("convoy"):
+						_sel_btn(Lang.t("停止调兵　（带着的兵就地入城）"), func(): _court_keep(Game.act_convoy_stop(g)))
+					else:
+						_sel_btn(Lang.t("令其调兵：把内地余兵陆续带往某城…"), func():
+							post_mode = "convoy"
+							_set_mode("post"))
+				if not Game.with_me(g) or Game.is_posted(g):
 					_sel_btn(Lang.t("已奉召，正在赶来") if Game.gens[g].get("summon", false) else Lang.t("召到身边"), func(): _court_keep(Game.act_summon(g)), not Game.gens[g].get("summon", false))
 		else:
-			var tried: bool = int(Game.gens[g].get("tried", -9999)) == Game.year * 12 + Game.month
+			var tried: bool = int(Game.gens[g].get("tried", Game.NEVER)) == Game.year * 12 + Game.month
 			var cost: int = Game.fee(g)
 			if tried:
 				_sel_btn(Lang.t("本月已谈过，下月再试"), func(): pass, false)
@@ -672,17 +797,208 @@ func _build_court() -> void:
 		first_btn = focus_btn
 
 
+# 主公与同僚：看交情，同在一城的可以设宴、馈赠
+func _build_peers() -> void:
+	var list: Array = Game.peers()
+	var ld: String = Game.my_lord()
+	if not list.has(sel_peer):
+		sel_peer = ""
+	var txt := Lang.t("主公 %s：%s（%d）　月俸 ×%.1f") % [ld, Game.bond_name(Game.bond(ld)), Game.bond(ld), clampf(1.0 + Game.bond(ld) / 100.0, 0.5, 2.0)]
+	if Game.summon_text() != "":
+		txt += "\n" + Game.summon_text()
+	var mf: Array = Game.my_fiefs()
+	var rent := 0
+	for fv in mf:
+		rent += Game.fief_rent(fv)
+	txt += Lang.t("\n封地 %d / %d：%s") % [mf.size(), Game.fief_cap(), (Lang.t("%s（月租共 %d 金）") % ["、".join(mf), rent]) if not mf.is_empty() else Lang.t("无")]
+	var foes: Array = Game.wars_of(str(Game.player.f))
+	txt += Lang.t("\n本家交战：%s") % ("、".join(foes.map(func(x): return Game.fname(x))) if not foes.is_empty() else Lang.t("无（四境无战事）"))
+	if sel_peer != "":
+		var gg: Dictionary = Game.gens[sel_peer]
+		var tr: Array = DB.TRAITS[Game.trait_of(sel_peer)]
+		txt += Lang.t("\n\n【%s】%s　武 %d　统 %d　现于%s\n性格 %s：%s\n交情 %d（%s）") % [sel_peer, Lang.t("（主公）") if sel_peer == ld else "", int(gg.war), int(gg.lead), gg.city, tr[0], Lang.t(str(tr[1])), Game.bond(sel_peer), Game.bond_name(Game.bond(sel_peer))]
+		if not Game.peer_here(sel_peer):
+			txt += Lang.t("\n（不在此城：设宴、馈赠得当面。）")
+	else:
+		txt += Lang.t("\n\n交情怎么来：并肩打仗、应主公的征召、升迁、设宴与馈赠。\n抗命不到、挂印而去会掉。\n\n主公的交情：定你的月俸、升迁时拨多少兵、打下城池肯不肯封你太守；跌到 -50 会被逐出。\n同僚的交情：本城主将肯不肯准你请战；你若自立，交情深的跟你走。\n封地：百夫长起可有一块（升迁时主公会封，也可讨封），按繁荣每月交租。")
+	hint_lbl.text = Lang.fix(txt)
+	if sel_peer != "":
+		win_pic.add_child(_portrait(Vector2(300, 330), sel_peer, Game.fcolor(str(Game.player.f)), "general", "none"))
+	var focus_btn: Button = null
+	_trow([[Lang.t("姓名"), 150], [Lang.t("武"), 44], [Lang.t("统"), 44], [Lang.t("性格"), 80], [Lang.t("交情"), 110], [Lang.t("所在"), 130]])
+	for g in list:
+		var v: int = Game.bond(g)
+		var vc := Color("#ff8a7a") if v <= -15 else (Color("#b8e6a0") if v >= 15 else Color("#f0e6d0"))
+		var rb := _trow([[g + (Lang.t("（主公）") if g == ld else ""), 150, Color("#ffd98a") if g == ld else Color("#f0e6d0")], [str(int(Game.gens[g].war)), 44], [str(int(Game.gens[g].lead)), 44], [Game.trait_name(g), 80],
+			["%s %d" % [Game.bond_name(v), v], 110, vc], [str(Game.gens[g].city) + (Lang.t("·同城") if Game.peer_here(g) else ""), 130]], func():
+				sel_peer = g
+				keep_scroll = -2
+				refresh(), g == sel_peer)
+		if g == sel_peer:
+			focus_btn = rb
+	if list.is_empty():
+		_trow([[Lang.t("（主公 %s 不在名册上，军中也没有别的将领。）") % ld, 600]])
+	if sel_peer == "" and Game.overlord(str(Game.player.f)) == "":
+		for wf in foes.slice(0, 3):
+			var up: float = Game.urge_peace_chance(wf)
+			_sel_btn(Lang.t("进言：劝主公与%s罢兵　（%s，约 %d%%）") % [Game.fname(wf), Game.chance_text(up), roundi(up * 100)], func():
+				keep_scroll = -2
+				_court(Game.act_urge_peace(wf)), up > 0.0 and int(Game.player.get("urge_m", Game.NEVER)) != Game.mstamp())
+	if sel_peer != "":
+		var g2: String = sel_peer
+		var here: bool = Game.peer_here(g2)
+		var gold := int(Game.player.gold)
+		_sel_btn(Lang.t("设宴款待　（%d 金，一天一回；十天内再请情分减半）") % Game.TREAT_COST, func():
+			keep_scroll = -2
+			_court(Game.act_treat(g2)), here and gold >= Game.TREAT_COST)
+		_sel_btn(Lang.t("送一份厚礼　（%d 金）") % Game.PRESENT_COST, func():
+			keep_scroll = -2
+			_court(Game.act_present(g2)), here and gold >= Game.PRESENT_COST)
+	_sel_btn(Lang.t("向主公讨封　（交情 20 以上，耗 10）"), func():
+		keep_scroll = -2
+		_court(Game.act_ask_fief()), Game.my_fiefs().size() < Game.fief_cap())
+	if focus_btn != null:
+		first_btn = focus_btn
+
+
+# 营中事务：不靠城池的事——在城里、村里、野外扎营都能做。野外过夜有风险：敌军、山贼会摸上来。
+func _build_camp() -> void:
+	var p: Dictionary = Game.player
+	var inside: bool = p.get("in_city", false)
+	var where: String = (str(p.village) if Game.in_village() else str(p.city)) if inside else Lang.t("野外扎营")
+	hint_lbl.text = Lang.fix(Lang.t("【营中】%s\n体力 %d　武力 %d　统率 %d\n军资 %d　随军 %d / %d（伤 %d）\n士气 %d（%s）　每月军饷 %d 金　粮够 %d 天\n\n这些事不靠城池，哪里都能做，每件花一天。\n在野外扎营，歇一晚只回 %d 体力（城里 30）；一天过去，附近的敌军、山贼可能摸上来。") % [where, int(p.hp), int(p.war), int(p.get("lead", 10)),
+		int(p.gold), Game.squad_size(), Game.squad_cap(), Game.wounded_size(), Game.morale(), Game.morale_name(), Game.weekly_wage(), mini(999, Game.food_days()), Game.rest_gain()])
+	win_pic.add_child(_portrait(Vector2(300, 330), str(p.name), Game.fcolor(str(p.f)) if str(p.f) != "" else Color("#8a8a8a"), "general", "none"))
+	_btn(Lang.t("歇一晚　（1 天　体力 +%d，现 %d）") % [Game.rest_gain(), int(p.hp)], func(): _camp(Game.act_rest()), int(p.hp) < 100)
+	_btn(Lang.t("训练武艺　（1 天　武力↑　体力 -15）"), func(): _camp(Game.act_train()))
+	_btn(Lang.t("研习兵法　（1 天　统率↑ 能多带兵　体力 -10）"), func(): _camp(Game.act_study()))
+	_btn(Lang.t("操练随军　（1 天　每人经验 +5　军资 -20）"), func(): _camp(Game.act_drill()), Game.squad_size() > 0 and int(p.gold) >= 20)
+	_btn(Lang.t("犒赏三军　（%d 金　士气 +12，现 %d·%s）") % [Game.feast_cost(), Game.morale(), Game.morale_name()], func(): _camp(Game.act_feast()), Game.squad_size() > 0 and int(p.gold) >= Game.feast_cost())
+	_btn(Lang.t("返回"), func(): _set_mode(""))
+
+
+# 营中办完一件事：有话就弹出来；要是这一天里有人摸上来、或有仗要打，就收起窗口去应付
+func _camp(msg: String) -> void:
+	if msg != "":
+		Game.notices.append(msg)
+	if World.encounter != null or Game.pending_battle != null:
+		mode = ""
+	keep_scroll = -2
+	refresh()
+
+
+# 天下形势：一页看各家的战与和，一页看你与各人的交情
+func _build_world() -> void:
+	_sel_btn(Lang.t("看【人脉恩怨】") if world_tab == 0 else Lang.t("看【战与和】"), func():
+		world_tab = 1 - world_tab
+		refresh())
+	var mine := str(Game.player.f)
+	var focus_btn: Button = null
+	if world_tab == 0:
+		var fs: Array = []
+		for f in Game.factions:
+			if not Game.faction_cities(f).is_empty():
+				fs.append(f)
+		var key := func(f: String) -> int:
+			var n: int = Game.faction_cities(f).size()
+			if f == mine:
+				return 100000
+			if mine != "" and Game.at_war(f, mine):
+				return 50000 + n
+			if mine != "" and (Game.allied(f) or Game.in_truce(f, mine)):
+				return 20000 + n
+			return n
+		fs.sort_custom(func(a, b): return key.call(a) > key.call(b))
+		if not fs.has(sel_wf):
+			sel_wf = mine if fs.has(mine) else ""
+		var n_war := 0
+		for f in fs:
+			n_war += Game.wars_of(f).size()
+		var txt := Lang.t("天下 %d 家，眼下有 %d 处战事。\n各家要宣了战才动刀兵；打久了会议和，停战一年。") % [fs.size(), n_war / 2]
+		if mine == "":
+			txt += Lang.t("\n你是在野之身，与各家都无战无和。")
+		if sel_wf != "":
+			var f2: String = sel_wf
+			txt += Lang.t("\n\n【%s】%d 城　君主 %s　国都 %s\n与你：%s") % [Game.fname(f2), Game.faction_cities(f2).size(), Game.lord_of(f2) if f2 != "player" else str(Game.player.name), Game.capital_of(f2), str(Game.stance(f2)[0])]
+			if Game.overlord(f2) != "":
+				txt += Lang.t("\n奉%s为宗主（附属国）") % Game.fname(Game.overlord(f2))
+			var vs: Array = Game.vassals(f2)
+			if not vs.is_empty():
+				txt += Lang.t("\n附属国：%s") % "、".join(vs.map(func(x): return Game.fname(x)))
+			if f2 != "player":
+				txt += Lang.t("\n兵 %d　府库 %d 金　月入 %d　月饷 %d") % [Game.realm_troops(f2), Game.treasury(f2), Game.realm_income(f2), int(Game.realm_troops(f2) * Game.UPKEEP)]
+			var ws: Array = Game.wars_of(f2)
+			if ws.is_empty():
+				txt += Lang.t("\n四境无战事。")
+			for o in ws:
+				txt += Lang.t("\n⚔ 与%s交战，已 %d 个月") % [Game.fname(o), Game.mstamp() - int(Game.factions[f2].war[o])]
+			for o in Game.factions[f2].get("truce", {}).keys():
+				if Game.in_truce(f2, o) and Game.factions.has(o):
+					txt += Lang.t("\n与%s停战，还剩 %d 个月") % [Game.fname(o), int(Game.factions[f2].truce[o]) - Game.mstamp()]
+			var ld: String = Game.lord_of(f2)
+			if f2 != "player":
+				win_pic.add_child(_portrait(Vector2(300, 330), ld if ld != "" else Game.fname(f2), Game.fcolor(f2), "general", "none"))
+		hint_lbl.text = Lang.fix(txt)
+		_trow([[Lang.t("势力"), 140], [Lang.t("君主"), 100], [Lang.t("城"), 44], [Lang.t("与你"), 130], [Lang.t("正与谁交战"), 220]])
+		for f in fs:
+			var st: Array = Game.stance(f)
+			var ws2: Array = Game.wars_of(f).map(func(x): return Game.fname(x))
+			var rb := _trow([[Game.fname(f), 140, Game.fcolor(f).lightened(0.35)], [Game.lord_of(f) if f != "player" else str(Game.player.name), 100], [str(Game.faction_cities(f).size()), 44],
+				[str(st[0]), 130, st[1]], ["、".join(ws2) if not ws2.is_empty() else "—", 220, Color("#ffb0a0") if not ws2.is_empty() else Color("#8a8070")]], func():
+					sel_wf = f
+					keep_scroll = -2
+					refresh(), f == sel_wf)
+			if f == sel_wf:
+				focus_btn = rb
+	else:
+		var ppl: Array = Game.known_people()
+		if not ppl.has(sel_wp):
+			sel_wp = ""
+		var txt2 := Lang.t("与你有过交道的人 %d 位。\n交情怎么变：并肩打仗、应召、设宴馈赠、释放俘虏会涨；抗命、击败对方、劫掠其封地、不辞而别会掉。\n交情影响：主公的俸禄与封赏、主将准不准你请战、招降成不成、你自立时谁跟你走。") % ppl.size()
+		if sel_wp != "":
+			var gg: Dictionary = Game.gens[sel_wp]
+			var tr: Array = DB.TRAITS[Game.trait_of(sel_wp)]
+			var gf := str(gg.f)
+			txt2 += Lang.t("\n\n【%s】%s　武 %d　统 %d　%s，现于%s\n性格 %s：%s\n交情 %d（%s）") % [sel_wp, Lang.t("（主公）") if sel_wp == Game.my_lord() else "", int(gg.war), int(gg.lead), Game.gen_status(sel_wp), gg.city, tr[0], Lang.t(str(tr[1])), Game.bond(sel_wp), Game.bond_name(Game.bond(sel_wp))]
+			var ff: Array = Game.fiefs_of(sel_wp)
+			if not ff.is_empty():
+				txt2 += Lang.t("\n封地：%s") % "、".join(ff)
+			win_pic.add_child(_portrait(Vector2(300, 330), sel_wp, Game.fcolor(gf) if gf != "" else Color("#8a8a8a"), "general", "none"))
+		hint_lbl.text = Lang.fix(txt2)
+		_trow([[Lang.t("姓名"), 130], [Lang.t("所属"), 200], [Lang.t("与你"), 90], [Lang.t("交情"), 100], [Lang.t("所在"), 80]])
+		for g in ppl:
+			var v: int = Game.bond(g)
+			var gf2 := str(Game.gens[g].f)
+			var st2: Array = Game.stance(gf2) if gf2 != "" and Game.factions.has(gf2) else ["—", Color("#b8ad98")]
+			var vc := Color("#ff8a7a") if v <= -15 else (Color("#b8e6a0") if v >= 15 else Color("#f0e6d0"))
+			var rb2 := _trow([[g + (Lang.t("（主公）") if g == Game.my_lord() else ""), 130], [Game.gen_status(g), 200, Game.fcolor(gf2).lightened(0.35) if gf2 != "" else Color("#ffb0a0")], [str(st2[0]), 90, st2[1]],
+				["%s %d" % [Game.bond_name(v), v], 100, vc], [str(Game.gens[g].city), 80]], func():
+					sel_wp = g
+					keep_scroll = -2
+					refresh(), g == sel_wp)
+			if g == sel_wp:
+				focus_btn = rb2
+		if ppl.is_empty():
+			_trow([[Lang.t("（还没有与谁结下交情或梁子。）"), 600]])
+	if focus_btn != null:
+		first_btn = focus_btn
+
+
 # 外交：选一家，送礼、结盟或毁约
 func _build_diplo() -> void:
 	var fs: Array = Game.other_factions()
 	# 盟友在前，其次是接壤的邻邦，最后才是远方各国
 	var rank := {}
 	for i in fs.size():
-		rank[fs[i]] = (0 if Game.allied(fs[i]) else (1000 if Game.borders(fs[i], "player") else 2000)) + i
+		rank[fs[i]] = (-1000 if Game.at_war("player", fs[i]) else (0 if Game.allied(fs[i]) else (1000 if Game.borders(fs[i], "player") else 2000))) + i
 	fs.sort_custom(func(a, b): return rank[a] < rank[b])
 	if not fs.has(sel_f):
 		sel_f = ""
-	var txt := Lang.t("府库 %d 金\n结盟两年：互不侵犯，敌军来犯时接壤的盟友可能发兵相助。\n关系每月向平淡回落；送礼可拉近，攻打则交恶。") % int(Game.player.gold)
+	var txt := Lang.t("府库 %d 金\n各家之间要宣了战才动刀兵；打久了可以议和，停战一年。\n结盟两年：互不侵犯，敌军来犯时接壤的盟友可能发兵相助。\n关系每月向平淡回落；送礼可拉近，攻打则交恶。") % int(Game.player.gold)
+	if sel_f != "":      # 选中一家后只留它的情形，说明文字让出地方
+		txt = Lang.t("府库 %d 金") % int(Game.player.gold)
+	if sel_f == "":
+		txt += Lang.t("\n\n议和可以带条件：赔款更易成，占上风时可反过来索款。\n互市：两年内每月得利。盟友可邀来共伐你的敌人。\n兵力两倍于人可劝其称臣；还能使钱离间两家。\n别家也会主动遣使：求和、求盟、请互市，强邻还会来勒索。")
 	if sel_f != "":
 		var f: String = sel_f
 		var d: Dictionary = Game.dip(f)
@@ -691,37 +1007,109 @@ func _build_diplo() -> void:
 			Lang.t("　盟约余 %d 月") % int(d.pact) if ally else (Lang.t("　与你接壤") if Game.borders(f, "player") else Lang.t("　不接壤"))]
 		var lord: String = Game.lord_of(f)
 		win_pic.add_child(_portrait(Vector2(300, 330), lord if lord != "" else Game.fname(f), Game.fcolor(f), "general", "none"))
-		_sel_btn(Lang.t("遣使送礼　（100 金，关系 +15）"), func(): _diplo(Game.act_envoy_gift(f)), int(Game.player.gold) >= 100)
-		var pc: float = Game.ally_chance(f)
-		if int(d.cool) > 0 and not ally:
-			_sel_btn(Lang.t("刚被回绝，%d 个月后再议") % int(d.cool), func(): pass, false)
-		else:
-			_sel_btn(Lang.t("%s　（%s，约 %d%%）") % [Lang.t("续盟两年") if ally else Lang.t("缔结盟约"), Game.chance_text(pc), roundi(pc * 100)], func(): _diplo(Game.act_ally(f)), int(d.cool) <= 0)
-		if ally:
-			_sel_btn(Lang.t("确认撕毁盟约？再点一次") if break_confirm == f else Lang.t("撕毁盟约"), func():
-				if break_confirm != f:
-					break_confirm = f
+		var war: bool = Game.at_war("player", f)
+		if Game.trading(f):
+			txt += Lang.t("\n互市中：每月得利 %d 金，余 %d 月") % [Game.trade_gain(f), int(d.trade)]
+		if war:
+			txt += Lang.t("\n⚔ 交战中（已 %d 个月）") % (Game.mstamp() - int(Game.factions["player"].war[f]))
+		elif Game.in_truce("player", f):
+			txt += Lang.t("\n停战之约还剩 %d 个月") % (int(Game.factions["player"].truce[f]) - Game.mstamp())
+		if Game.overlord("player") == f:
+			txt += Lang.t("\n它是你的宗主：每月两成岁入作贡。")
+		elif Game.overlord(f) == "player":
+			var vl: int = Game.vassal_loy(f)
+			txt += Lang.t("\n它是你的附属国：贡赋 %d 成，每月 %d 金\n忠诚 %d（%s），眼下会滑向 %d；低于 25 可能叛离") % [roundi(Game.vassal_rate(f) * 10.0), Game.vassal_tribute(f), vl, Game.vassal_loy_name(vl), Game.vassal_loy_target(f)]
+		var theirs: Array = Game.wars_of(f).filter(func(x): return x != "player")
+		if not theirs.is_empty():
+			txt += Lang.t("\n它正与 %s 交战") % "、".join(theirs.map(func(x): return Game.fname(x)))
+		var ask: int = int(d.get("ask", 0))
+		var confirm := func(key: String, ask_text: String, text: String, act: Callable, enabled := true) -> void:
+			_sel_btn(ask_text if break_confirm == key else text, func():
+				if break_confirm != key:
+					break_confirm = key
 					keep_scroll = -2
 					refresh()
 				else:
 					break_confirm = ""
-					_diplo(Game.act_break(f)))
+					_diplo(act.call()), enabled)
+		if not diplo_more:
+			_sel_btn(Lang.t("遣使送礼　（100 金，关系 +15）"), func(): _diplo(Game.act_envoy_gift(f)), int(Game.player.gold) >= 100)
+			if war:
+				var pay: int = Game.indemnity(f)
+				for term in [0, 1, -1]:
+					var pp: float = Game.peace_chance(f, term)
+					var lab: String = [Lang.t("遣使议和"), Lang.t("赔款求和　（你赔 %d 金）") % pay, Lang.t("索款议和　（要它赔 %d 金）") % pay][[0, 1, -1].find(term)]
+					_sel_btn(Lang.t("%s　（%s，约 %d%%）") % [lab, Game.chance_text(pp), roundi(pp * 100)], func(): _diplo(Game.act_peace(f, term)), int(d.cool) <= 0 and (term <= 0 or int(Game.player.gold) >= pay))
+			else:
+				var pc: float = Game.ally_chance(f)
+				if not Game.bound("player", f):
+					if int(d.cool) > 0 and not ally:
+						_sel_btn(Lang.t("刚被回绝，%d 个月后再议") % int(d.cool), func(): pass, false)
+					else:
+						_sel_btn(Lang.t("%s　（%s，约 %d%%）") % [Lang.t("续盟两年") if ally else Lang.t("缔结盟约"), Game.chance_text(pc), roundi(pc * 100)], func(): _diplo(Game.act_ally(f)), int(d.cool) <= 0)
+				if Game.trading(f):
+					_sel_btn(Lang.t("互市中（余 %d 月）") % int(d.trade), func(): pass, false)
+				else:
+					var tc: float = Game.trade_chance(f)
+					_sel_btn(Lang.t("开互市两年　（每月 +%d 金；%s，约 %d%%）") % [Game.trade_gain(f), Game.chance_text(tc), roundi(tc * 100)], func(): _diplo(Game.act_trade_pact(f)), ask <= 0)
+				if not ally and not Game.bound("player", f):
+					confirm.call("war:" + f, Lang.t("确认向%s宣战？再点一次") % Game.fname(f), Lang.t("宣战"), func(): return Game.act_declare(f))
+			_sel_btn(Lang.t("更多手段…　（共伐、劝降、离间、称臣）"), func():
+				diplo_more = true
+				break_confirm = ""
+				keep_scroll = -2
+				refresh())
+		else:
+			if ask > 0:
+				txt += Lang.t("\n（刚回绝过你的使者，%d 个月后再议。）") % ask
+			for t in Game.call_targets(f).slice(0, 2):
+				var cc: float = Game.call_chance(f, t)
+				_sel_btn(Lang.t("邀其共伐%s　（%s，约 %d%%）") % [Game.fname(t), Game.chance_text(cc), roundi(cc * 100)], func(): _diplo(Game.act_call_ally(f, t)), ask <= 0)
+			var vc: float = Game.vassal_chance(f)
+			if vc > 0.0:
+				_sel_btn(Lang.t("劝其称臣　（%s，约 %d%%；不成关系 -10）") % [Game.chance_text(vc), roundi(vc * 100)], func(): _diplo(Game.act_demand_vassal(f)), ask <= 0)
+			elif not Game.bound("player", f) and Game.overlord(f) == "":
+				_sel_btn(Lang.t("劝其称臣　（兵力须是它的两倍以上）"), func(): pass, false)
+			var dts: Array = Game.discord_targets(f)
+			dts.sort_custom(func(a, b): return Game.discord_chance(f, a) > Game.discord_chance(f, b))
+			for t in dts.slice(0, 2):
+				var dc: float = Game.discord_chance(f, t)
+				_sel_btn(Lang.t("离间：挑它打%s　（%d 金；%s，约 %d%%）") % [Game.fname(t), Game.DISCORD_COST, Game.chance_text(dc), roundi(dc * 100)], func(): _diplo(Game.act_discord(f, t)),
+					int(Game.player.gold) >= Game.DISCORD_COST and int(Game.player.get("discord_m", Game.NEVER)) != Game.mstamp())
+			if Game.overlord(f) == "player":
+				var vr: int = roundi(Game.vassal_rate(f) * 10.0)
+				var inc: int = Game.realm_income(f)
+				_sel_btn(Lang.t("贡赋加一成　（现 %d 成 → 每月 %d 金；忠诚 -5）") % [vr, int(inc * (vr + 1) / 10.0)], func(): _diplo(Game.act_vassal_rate(f, 1)), vr < 10)
+				_sel_btn(Lang.t("贡赋减一成　（现 %d 成 → 每月 %d 金；忠诚 +3）") % [vr, int(inc * (vr - 1) / 10.0)], func(): _diplo(Game.act_vassal_rate(f, -1)), vr > 1)
+				confirm.call("hit:" + f, Lang.t("确认讨伐附属国%s？再点一次") % Game.fname(f), Lang.t("讨伐　（废约开战，各家观感 -10）"), func(): return Game.act_attack_vassal(f))
+			if Game.overlord("player") == f:
+				confirm.call("away:" + f, Lang.t("确认脱离宗主、与它开战？再点一次"), Lang.t("脱离宗主，重新自立"), func(): return Game.act_break_away())
+			elif Game.overlord(f) != "player" and Game.overlord("player") == "":
+				confirm.call("sub:" + f, Lang.t("确认向%s称臣？再点一次") % Game.fname(f), Lang.t("称臣归顺　（做它的附属国）"), func(): return Game.act_submit(f))
+			if ally and not Game.bound("player", f):
+				confirm.call(f, Lang.t("确认撕毁盟约？再点一次"), Lang.t("撕毁盟约"), func(): return Game.act_break(f))
+			_sel_btn(Lang.t("返回"), func():
+				diplo_more = false
+				break_confirm = ""
+				keep_scroll = -2
+				refresh())
 	else:
 		txt += Lang.t("\n\n点一家势力查看详情。")
 	hint_lbl.text = Lang.fix(txt)
-	_trow([[Lang.t("势力"), 150], [Lang.t("君主"), 110], [Lang.t("城"), 50], [Lang.t("关系"), 110], [Lang.t("盟约"), 90], [Lang.t("远近"), 70]])
+	_trow([[Lang.t("势力"), 150], [Lang.t("君主"), 110], [Lang.t("城"), 50], [Lang.t("关系"), 110], [Lang.t("战和"), 90], [Lang.t("远近"), 70]])
 	for f in fs:
 		var d2: Dictionary = Game.dip(f)
 		var ally2: bool = Game.allied(f)
 		var rv := int(d2.rel)
 		var col := Color("#8ad8ff") if ally2 else (Color("#b8e6a0") if rv >= 25 else (Color("#ff8a7a") if rv <= -25 else Color("#e8e0d0")))
 		_trow([[Game.fname(f), 150, Game.fcolor(f).lightened(0.35)], [Game.lord_of(f), 110], [str(Game.faction_cities(f).size()), 50], ["%s %d" % [Game.rel_name(rv), rv], 110, col],
-			[Lang.t("余 %d 月") % int(d2.pact) if ally2 else "—", 90, col], [Lang.t("接壤") if Game.borders(f, "player") else Lang.t("远"), 70]], _pick_f.bind(f), f == sel_f)
+			[Lang.t("⚔ 交战") if Game.at_war("player", f) else (Lang.t("宗主") if Game.overlord("player") == f else (Lang.t("附属国") if Game.overlord(f) == "player" else (Lang.t("余 %d 月") % int(d2.pact))) if ally2 else (Lang.t("停战") if Game.in_truce("player", f) else "—")), 90, Color("#ff8a7a") if Game.at_war("player", f) else col], [Lang.t("接壤") if Game.borders(f, "player") else Lang.t("远"), 70]], _pick_f.bind(f), f == sel_f)
 	_btn(Lang.t("返回"), func(): _set_mode(""))
 
 
 func _pick_f(f: String) -> void:
 	sel_f = f
+	diplo_more = false
 	break_confirm = ""
 	keep_scroll = -2
 	refresh()
@@ -734,6 +1122,7 @@ func _diplo(msg: String) -> void:
 
 func _pick_gen(g: String) -> void:
 	sel_gen = g
+	post_mode = ""
 	gift_focus = ""
 	kill_confirm = ""
 	keep_scroll = -2
@@ -774,7 +1163,7 @@ func _slot_label(n: int) -> String:
 
 # 存档与读档：先点栏位，再选存入、读取或删除
 func _build_saves() -> void:
-	hint_lbl.text = Lang.fix(Lang.t("共 %d 个栏位。每月结束时自动存到当前栏位（%d 号）。\n先点一个栏位，再选要做的事。") % [Game.SLOTS, Game.slot])
+	hint_lbl.text = Lang.fix(Lang.t("共 %d 个栏位。每月结束时自动存到当前栏位（%d 号）。\n先点一个栏位，再选要做的事。\n容貌、回主界面也在这里，哪里都能打开。") % [Game.SLOTS, Game.slot])
 	var focus_btn: Button = null
 	for n in range(1, Game.SLOTS + 1):
 		var mark := "▶ " if n == sel_slot else ("● " if n == Game.slot else "　 ")
@@ -803,6 +1192,9 @@ func _build_saves() -> void:
 			Game.delete_slot(sel_slot)
 			del_confirm = 0
 		refresh(), has)
+	actions.add_child(HSeparator.new())
+	_btn(Lang.t("容貌…　（捏脸）"), func(): _set_mode("face"))
+	_btn(Lang.t("回到主界面　（进度已存）"), _restart)
 	_btn(Lang.t("返回"), func(): _set_mode(""))
 	if focus_btn != null:
 		first_btn = focus_btn
@@ -947,12 +1339,24 @@ func _build_hire() -> void:
 			if e.k == k:
 				have += 1
 		var path: Array = []
-		for lv in range(1, 6):
-			path.append(str(DB.TROOP_TREE[k][lv][0]))
+		for lv in range(1, 3):
+			path.append(Game.troop_title(k, lv, 0, Game.cul_here()))
+		path.append("%s / %s …" % [Game.troop_title(k, 3, 0, Game.cul_here()), Game.troop_title(k, 3, 1, Game.cul_here())])
 		_trow([[DB.TROOPS[k], 110, Color("#ffd98a")], [Lang.t("%d 金") % cost, 70], [str(have), 60], [" → ".join(path), 340, Color("#b8ad98")]], func():
 			sel_troop = k
 			keep_scroll = -2
 			refresh(), k == sel_troop)
+	var routes: Array = []
+	var hc: String = Game.cul_here()
+	for br in 2:
+		var seq: Array = []
+		for lv in range(3, 6):
+			seq.append(Game.troop_title(sel_troop, lv, br, hc))
+		routes.append("【%s】%s" % [Game.route_name(hc, sel_troop, br), " → ".join(seq)])
+	hint_lbl.text += Lang.fix(Lang.t("\n\n这里招的是%s的兵，各地谱系不同。%s三级起分两条路线，经验够了到“部曲”（P）里选：\n%s") % [Lang.t(str(DB.CULT_NAME[hc])), DB.TROOPS[sel_troop], "\n".join(routes)])
+	var el: Array = Game.elite_here()
+	if not el.is_empty():
+		hint_lbl.text += Lang.fix(Lang.t("\n\n此地看家兵种：%s（%s）。在这里招的%s，三级起生命 ×%.2f、伤害 ×%.2f、速度 ×%.2f。") % [str(el[1]), DB.TROOPS[str(el[0])], DB.TROOPS[str(el[0])], float(el[2]), float(el[3]), float(el[4])])
 	var scost: int = Game.hire_cost(sel_troop)
 	for cnt in [1, 10]:
 		_sel_btn(Lang.t("招 %d 名%s　（%d 金）") % [cnt, DB.TROOPS[sel_troop], scost * cnt if cnt == 1 else scost * mini(cnt, mini(vol, Game.squad_cap() - Game.squad_size()))], func():
@@ -969,7 +1373,7 @@ func _build_hire() -> void:
 func _build_arena() -> void:
 	var p: Dictionary = Game.player
 	win_pic.add_child(_portrait(Vector2(300, 360), str(p.name), Game.fcolor(str(p.f)) if str(p.f) != "" else Color("#8a8a8a"), "player", "none", true))
-	hint_lbl.text = Lang.fix(Lang.t("【%s · 擂台】\n城里搭着擂台：你一个人上去，对面几个一齐来。\n点到为止，不伤性命，部下也不上场；输了歇几天就好。\n每座城每月只摆一回彩头。") % str(p.city) + (Lang.t("\n\n这个月的擂已经打过了。") if Game.arena_done() else ""))
+	hint_lbl.text = Lang.fix(Lang.t("【%s · 擂台】\n城里搭着擂台：你一个人上去，对面几个一齐来。\n点到为止，不伤性命，部下也不上场；输了歇几天就好。\n每座城的擂台一天摆一回。") % str(p.city) + (Lang.t("\n\n今天的擂已经打过了，明天再来。") if Game.arena_done() else ""))
 	_trow([[Lang.t("对手"), 160], [Lang.t("彩头"), 120], [Lang.t("经验"), 120]])
 	for n in [3, 5, 8]:
 		_trow([[Lang.t("一对 %d") % n, 160, Color("#ffd98a")], [Lang.t("%d 金") % (n * 25 + (n - 3) * 10), 120], ["+%d" % (n * 15), 120]], func():
@@ -1006,7 +1410,7 @@ func _build_tavern() -> void:
 	for cd in Game.comp_offer():
 		var nm := str(cd.name)
 		_btn(Lang.t("同那边独坐的汉子搭话　（%s　武 %d）") % [nm, int(cd.war)], func():
-			_show_choices(Lang.t("“在下%s。%s。\n你若信得过，给 %d 金安家，我这条命就卖给你了。”\n\n武力 %d　统率 %d　使%s　每七天另支 %d 金") % [nm, Lang.t(str(cd.bio)), int(cd.fee), int(cd.war), int(cd.lead), DB.TROOPS.get(str(cd.weapon), Lang.t("长兵")), int(cd.wage)], [
+			_show_choices(Lang.t("“在下%s。%s。\n你若信得过，给 %d 金安家，我这条命就卖给你了。”\n\n武力 %d　统率 %d　使%s　每月另支 %d 金") % [nm, Lang.t(str(cd.bio)), int(cd.fee), int(cd.war), int(cd.lead), DB.TROOPS.get(str(cd.weapon), Lang.t("长兵")), int(cd.wage) * 2], [
 				[Lang.t("“好，跟我走。”　（%d 金）") % int(cd.fee), func(): say.call(Game.act_hire_comp(nm))],
 				[Lang.t("“容我再想想。”"), func(): pass]],
 				{"name": nm, "col": Color("#7a6a55"), "kind": "general", "weapon": str(cd.weapon), "title": Lang.t("游侠　同伴 %d / %d") % [Game.comps().size(), Game.comp_cap()]}))
@@ -1069,25 +1473,30 @@ func _build_city() -> void:
 		_btn(Lang.t("募兵…　（随军 %d/%d　此地可募 %d 人）") % [Game.squad_size(), Game.squad_cap(), Game.volunteers()], func(): _set_mode("hire"))
 		_btn(Lang.t("买卖货物…　（驮货 %d/%d）") % [Game.cargo_used(), Game.cargo_cap()], func(): _set_mode("trade"))
 		_btn(Lang.t("歇一晚　（1 天　体力 +30；平时也会慢慢恢复）"), func(): _do(Game.act_rest()))
+		if Game.can_levy(v):
+			var due: int = Game.tax_due(v)
+			if due > 0:
+				_btn(Lang.t("征税　（住 1 天　收 %d 金　存税 %d 金）") % [mini(due, Game.tax_rate(v)), due], func(): _do(Game.act_levy()))
+				_btn(Lang.t("住下，一直征到收齐　（约 %d 天）") % ceili(float(due) / Game.tax_rate(v)), func(): _do(Game.act_levy_all()))
+			else:
+				_btn(Lang.t("加征　（住 1 天　得 %d 金　税已收齐，硬收则繁荣 -4）") % int(Game.tax_rate(v) / 2), func(): _do(Game.act_levy(true)), Game.pros(v) > 10)
+		if Game.can_develop(v):
+			_btn(Lang.t("修渠垦田　（1 天　200 金　繁荣 +10）"), func(): _do(Game.act_develop()), int(p.gold) >= 200 and Game.pros(v) < 100)
 		actions.add_child(HSeparator.new())
 		_common_buttons()
-		hint_lbl.text = Lang.fix(Lang.t("【%s】　%s治下的村落（属%s）\n乡下募兵便宜、粮价低；远方的货这里没有。\n↑↓ 选择　回车 确定") % [v, Game.fname(Game.village_f(v)), str(Game.villages[v].city)])
+		hint_lbl.text = Lang.fix(Lang.t("【%s】　%s治下的村落（属%s）\n领主：%s　繁荣 %d（%s）%s\n乡下募兵便宜、粮价低；远方的货这里没有。村子越富，肯应募的人越多。\n↑↓ 选择　回车 确定") % [v, Game.fname(Game.village_f(v)), str(Game.villages[v].city),
+			Game.owner_name(v), Game.pros(v), Game.pros_name(Game.pros(v)), (Lang.t("　月租 %d 金") % Game.fief_rent(v)) if Game.village_owner(v) == Game.ME else ""]) + ((Lang.t("\n这里的税归你收：每月攒下约 %d 金（最多攒三个月），要你亲自住下来收，一天收 %d 金。") % [Game.tax_month(v), Game.tax_rate(v)]) if Game.can_levy(v) else "")
 		return
 	_btn(Lang.t("出城　（Esc）"), _leave_city)
 	_btn(Lang.t("进城走走　（亲自逛市集、酒肆、募兵处）"), _go_town)
-	_btn(Lang.t("训练武艺　（1 天　武力↑　体力-15）"), func(): _do(Game.act_train()))
 	_btn(Lang.t("歇一晚　（1 天　体力 +30；平时也会慢慢恢复）"), func(): _do(Game.act_rest()))
+	_btn(Lang.t("营中事务…　（T · 练武、操练、研习、犒赏——在野外扎营也能做）"), func(): _set_mode("camp"))
 	_btn(Lang.t("募兵…　（随军 %d/%d　此地可募 %d 人）") % [Game.squad_size(), Game.squad_cap(), Game.volunteers()], func(): _set_mode("hire"))
 	_btn(Lang.t("酒肆…　（佣兵、游侠、赎金贩子、消息）"), func(): _set_mode("tavern"))
 	_btn(Lang.t("擂台…　（一个人打几个，赢彩头）"), func(): _set_mode("arena"))
-	if Game.squad_size() > 0:
-		_btn(Lang.t("犒赏三军　（%d 金　士气 +12，现 %d·%s）") % [Game.feast_cost(), Game.morale(), Game.morale_name()], func(): _do(Game.act_feast()), int(p.gold) >= Game.feast_cost())
 	_btn(Lang.t("市集…　（买兵器、甲胄、战马）"), func(): _set_mode("shop"))
 	_btn(Lang.t("买卖货物…　（驮货 %d/%d）") % [Game.cargo_used(), Game.cargo_cap()], func(): _set_mode("trade"))
 	_btn(Lang.t("寻访探宝　（1 天　或得兵器、铠甲、战马）"), func(): _do(Game.act_explore()))
-	if Game.squad_size() > 0:
-		_btn(Lang.t("操练随军　（1 天　每人经验+5　军资-20）"), func(): _do(Game.act_drill()), int(p.gold) >= 20)
-	_btn(Lang.t("研习兵法　（1 天　统率↑ 能多带兵　体力-10）"), func(): _do(Game.act_study()))
 	if mine:
 		if lord or (gov and p.gov == c):
 			var room: int = mini(Game.squad_cap() - Game.squad_size(), int(ci.troops) - 10)
@@ -1108,6 +1517,9 @@ func _build_city() -> void:
 	elif ci.f != "player":
 		if not in_f:
 			_btn(Lang.t("在此投军（%s军）") % Game.fname(ci.f), func(): _do(Game.enlist(c)))
+			_btn(Lang.t("出城攻打此城，据城自立！　（带随军 %d 人，守军 %d）") % [Game.squad_size(), int(ci.troops)], func():
+				Game.leave_city()
+				_do(Game.act_siege(c)), Game.fit_size() >= 5)
 		elif not Game.allied(str(ci.f)):
 			_btn(Lang.t("出城攻打此城！　（带随军 %d 人）") % (Game.squad_size() + Game.host(Game.followers(5))), func():
 				Game.leave_city()
@@ -1164,12 +1576,15 @@ func _common_buttons() -> void:
 		_btn(Lang.t("外交…　（L · 盟友 %d）") % n_ally, func():
 			break_confirm = ""
 			_set_mode("diplo"))
-	_btn(Lang.t("容貌…　（捏脸）"), func(): _set_mode("face"))
-	_btn(Lang.t("存档与读档…　（当前 %d 号栏位）") % Game.slot, func():
+	if Game.my_lord() != "":
+		_btn(Lang.t("主公与同僚…　（主公 %s：%s）") % [Game.my_lord(), Game.bond_name(Game.bond(Game.my_lord()))], func():
+			sel_peer = ""
+			_set_mode("peers"))
+	_btn(Lang.t("天下形势…　（M · 谁在打谁、与谁有交情）"), func(): _set_mode("world"))
+	_btn(Lang.t("系统…　（存档、读档、容貌、回主界面　当前 %d 号栏位）") % Game.slot, func():
 		sel_slot = Game.slot
 		del_confirm = 0
 		_set_mode("saves"))
-	_btn(Lang.t("回到主界面　（进度已存）"), _restart)
 
 
 func _leave_city() -> void:
@@ -1298,6 +1713,7 @@ func _process(delta: float) -> void:
 
 
 func _show_encounter(p: Dictionary) -> void:
+	Game.plog("encounter", {"kind": str(p.kind), "f": str(p.f), "men": int(p.men), "mine": Game.party_men()})
 	map.marching = false
 	var mine: int = Game.party_men()
 	var foe: String = World.label(p)
@@ -1322,7 +1738,9 @@ func _show_encounter(p: Dictionary) -> void:
 
 # 退一步：关菜单，或出城
 func _back() -> void:
-	if mode != "":
+	if mode == "post":
+		_set_mode("court")
+	elif mode != "":
 		_set_mode("")
 	elif Game.player.get("in_city", false):
 		_leave_city()
@@ -1380,10 +1798,16 @@ func _input(e: InputEvent) -> void:
 		_open_page("char")
 	elif k == KEY_P:
 		_open_page("party")
+	elif k == KEY_B:
+		_open_page("econ")
 	elif k == KEY_K and Game.is_lord():
 		_open_page("court")
 	elif k == KEY_L and Game.is_lord():
 		_open_page("diplo")
+	elif k == KEY_M:
+		_open_page("world")
+	elif k == KEY_T:
+		_open_page("camp")
 	elif k == KEY_EQUAL or k == KEY_MINUS:
 		map.zoom_by(1.15 if k == KEY_EQUAL else 1.0 / 1.15)
 
@@ -1411,6 +1835,9 @@ func _talk(p: Dictionary) -> void:
 		if not mine:
 			hit[0] = Lang.t("劫了这支商队！　（坏了与%s的交情）") % fn
 			ch.append(hit)
+	elif p.kind == "convoy":
+		var cg := str(p.gens[0])
+		txt = Lang.t("【%s】\n\n%s带着 %d 人（其中调往前线的 %d 人），正经%s去【%s】。\n\n“主公放心，末将路上自会小心。”") % [who, cg, int(p.men), Game.road_load(p), str(p.hop), str(p.to)]
 	elif p.kind == "army":
 		txt = Lang.t("【%s】\n\n大军 %d 人，将：%s。\n正自%s开往【%s】。") % [who, int(p.men), _names(p.gens), str(p.home), str(p.b.to)]
 		if mine and f != "player":
@@ -1449,8 +1876,13 @@ func _gate(c: String) -> void:
 			_talk(tp)
 			return
 	if near_v != "" and c == "":      # 村口
-		var msg: String = Game.enter_village(near_v)
+		var rv := near_v
 		map.marching = false
+		if Game.hostile(Game.village_f(rv)):      # 敌境的村子：进不去，但可以抢
+			_show_msg(Lang.t("【%s】　%s治下，领主 %s\n繁荣 %d（%s）\n\n百姓见是敌军旗号，闭门不出。\n\n纵兵劫掠：得钱得粮，村子元气大伤，与领主结下梁子。") % [rv, Game.fname(Game.village_f(rv)), Game.owner_name(rv), Game.pros(rv), Game.pros_name(Game.pros(rv))],
+				Lang.t("纵兵劫掠　（1 天）"), func(): _do(Game.act_raid(rv)), Lang.t("秋毫无犯，退下"), func(): pass)
+			return
+		var msg: String = Game.enter_village(rv)
 		if msg != "":
 			_show_msg(msg, Lang.t("确定"), func(): pass)
 		else:
@@ -1477,6 +1909,26 @@ func _on_city(c: String) -> void:
 		_do(Game.act_dispatch(c) if Game.is_lord() else Game.act_request(c))
 	elif mode == "transfer":
 		_do(Game.act_transfer(c))
+	elif mode == "post":
+		if not map.targets.has(c):
+			return
+		if post_mode == "legion":
+			var fs: Array = Game.legion_foes(c)
+			if fs.size() == 1:
+				mode = "court"
+				_court_keep(Game.act_legion_form(sel_gen, c, str(fs[0])))
+			else:
+				legion_base = c
+				post_mode = "legion2"
+				refresh()
+			return
+		if post_mode == "convoy":
+			mode = "court"
+			_court_keep(Game.act_convoy(sel_gen, c))
+			return
+		var pm := post_mode == "gov"
+		mode = "court"
+		_court_keep(Game.act_post(sel_gen, c, pm))
 	elif mode == "capital":
 		_do(Game.act_move_capital(c))
 		selected = Game.player.city
@@ -1496,7 +1948,50 @@ func _pump() -> void:
 	if msg_overlay != null or start_overlay != null:
 		return
 	if not Game.notices.is_empty():
+		Game.plog("notice", {"t": str(Game.notices[0]).replace("\n", " ").substr(0, 80)})
 		_show_msg(Game.notices.pop_front(), Lang.t("确定"), _pump)
+	elif Game.pending_battle == null and not Game.offers().is_empty():
+		# 别家来使：准，还是不准
+		var of: Dictionary = Game.offers()[0]
+		if not Game.offer_valid(of):
+			Game.offers().pop_front()
+			_pump.call_deferred()
+			return
+		var ch0: Array = []
+		var labs: Array = Game.offer_labels(of)
+		for i in 2:
+			var yes: bool = i == 0
+			ch0.append([labs[i], func():
+				var msg: String = Game.answer_offer(yes)
+				if msg != "":
+					Game.notices.append(msg)
+				Game.save_game()
+				refresh()])
+		Game.plog("offer", {"kind": str(of.kind), "f": str(of.f)})
+		var ol: String = Game.lord_of(str(of.f))
+		if str(of.kind) == "legion":
+			var who := str(Game.my_legion(int(of.id)).leader)
+			_show_choices(Game.offer_text(of), ch0, {"name": who, "col": Game.fcolor("player"), "kind": "general", "title": Lang.t("%s的上书") % who})
+		else:
+			_show_choices(Game.offer_text(of), ch0, {"name": ol if ol != "" else Game.fname(str(of.f)), "col": Game.fcolor(str(of.f)), "kind": "general", "title": Lang.t("%s的使者") % Game.fname(str(of.f))})
+	elif Game.pending_battle == null and not Game.reqs().is_empty():
+		# 太守的上书：他拟了几条路，你来批
+		var q: Dictionary = Game.reqs()[0]
+		if not Game.gens.has(str(q.g)) or not Game.cities.has(str(q.c)) or str(Game.cities[str(q.c)].f) != "player":
+			Game.reqs().pop_front()
+			_pump.call_deferred()
+			return
+		var ch: Array = []
+		for i in q.opts.size():
+			var oi: int = i
+			ch.append([Game.req_opt_text(q, q.opts[i]), func():
+				var msg: String = Game.answer_req(oi)
+				if msg != "":
+					Game.notices.append(msg)
+				Game.save_game()
+				refresh()])
+		Game.plog("request", {"g": str(q.g), "c": str(q.c), "threat": int(q.threat), "troops": int(q.troops)})
+		_show_choices(Game.req_text(q), ch, {"name": str(q.g), "col": Game.fcolor("player"), "kind": "general", "title": Lang.t("%s太守") % str(q.c)})
 	elif Game.pending_battle == null and Game.has_spoils() and mode != "spoils":
 		_set_mode("spoils")      # 打完胜仗：分战利品、发落俘虏
 	elif Game.pending_battle != null:
@@ -1542,6 +2037,11 @@ func _names(a: Array) -> String:
 
 
 func _start_battle(defense: String) -> void:
+	if Game.pending_battle != null:
+		var pb0: Dictionary = Game.pending_battle
+		Game._battle_t0 = Time.get_ticks_msec()
+		Game.plog("battle_start", {"type": str(pb0.type), "to": str(pb0.get("to", "")), "side": int(pb0.get("player_side", -1)), "att": int(pb0.get("att_troops", 0)), "def": int(pb0.get("def_troops", 0)),
+			"terrain": str(pb0.get("terrain", "")), "defense": defense, "squad": Game.squad_size(), "fit": Game.fit_size(), "hp": int(Game.player.hp)})
 	if defense != "" and Game.pending_battle != null:
 		Game.pending_battle["defense"] = defense
 	get_tree().change_scene_to_file("res://scenes/Battle.tscn")
@@ -1649,10 +2149,18 @@ func _show_choices(text: String, choices: Array, who := {}) -> void:
 		tl.custom_minimum_size = Vector2(300, 0)
 		row.add_child(vb)
 		vb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var l := _label(vb, 20)
+	# 话太长就上下滚，按钮始终留在屏幕里
+	var tsc := ScrollContainer.new()
+	tsc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vb.add_child(tsc)
+	var l := _label(tsc, 20)
 	l.text = Lang.fix(text)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER if who.is_empty() else HORIZONTAL_ALIGNMENT_LEFT
 	l.custom_minimum_size = Vector2(520, 0)
+	var room := 620.0 - (choices.size() * 50.0 if (choices.size() > 2 or not who.is_empty()) else 60.0)
+	(func():
+		if is_instance_valid(tsc) and is_instance_valid(l):
+			tsc.custom_minimum_size = Vector2(536, minf(l.get_combined_minimum_size().y, maxf(200.0, room)))).call_deferred()
 	var hb: BoxContainer = HBoxContainer.new() if (choices.size() <= 2 and who.is_empty()) else VBoxContainer.new()
 	hb.alignment = BoxContainer.ALIGNMENT_CENTER
 	hb.add_theme_constant_override("separation", 24 if hb is HBoxContainer else 8)

@@ -44,14 +44,15 @@ func _start() -> void:
 	node = load("res://scenes/Battle.tscn").instantiate()
 	root.add_child(node)
 	node.player.hp = 99999.0
+	node.archer_los = not OS.has_environment("NOLOS")
 	seen.clear()
 	stuck_log.clear()
 	worst = 0.0
 	next_t = 5.0
-	check(node.plan == str(run[1]) and _layout_ok() and node.solid_at(Vector3(9.6, 3, -60)) and node.solid_at(Vector3(20, 5, -51)) and not node.solid_at(Vector3(0, 2, -74)) and not node.solid_at(Vector3(20, 5, -51), true), "箭穿不过街坊、瓮城墙、城墙；大街上和城头射出的不受挡")
+	check(node.plan == str(run[1]) and _layout_ok() and node.solid_at(Vector3(15.6, 3, -60)) and node.solid_at(Vector3(20, 5, -51)) and not node.solid_at(Vector3(0, 2, -80)) and not node.solid_at(Vector3(20, 5, -51), true), "箭穿不过街坊、瓮城墙、城墙；大街上和城头射出的不受挡")
 	var gz: float = -200.0
 	for u in node.units[1]:
-		if u.zone == 2 and absf(u.position.x) < 10.4 and u.position.z > -65.4:
+		if u.zone == 2 and absf(u.position.x) < 16.4 and u.position.z > -71.4:
 			gz = u.position.z
 	check(gz < -100.0, "开战时没有守军站在瓮城里")
 	# 认路：城里任取两点，照着 city_route 一步步走，不穿墙就该走得到
@@ -60,21 +61,21 @@ func _start() -> void:
 	var lost := 0
 	var spots: Array = []
 	while spots.size() < 60:
-		var c := Vector3(rr.randf_range(-59.0, 59.0), 0, rr.randf_range(-108.0, -56.5))
-		if not node.solid_at(c + Vector3(0, 1, 0)) and not node.solid_at(c + Vector3(0.5, 1, 0)) and not node.solid_at(c + Vector3(-0.5, 1, 0)) and not node.solid_at(c + Vector3(0, 1, 0.5)) and not node.solid_at(c + Vector3(0, 1, -0.5)) and not (absf(c.x) < 10.8 and c.z > -65.8):
+		var c := Vector3(rr.randf_range(-79.0, 79.0), 0, rr.randf_range(-133.0, -56.5))
+		if not node.solid_at(c + Vector3(0, 1, 0)) and not node.solid_at(c + Vector3(0.5, 1, 0)) and not node.solid_at(c + Vector3(-0.5, 1, 0)) and not node.solid_at(c + Vector3(0, 1, 0.5)) and not node.solid_at(c + Vector3(0, 1, -0.5)) and not (absf(c.x) < 16.8 and c.z > -71.8):
 			spots.append(c)
 	for k in 30:
 		var a0: Vector3 = spots[k * 2]
 		var goal: Vector3 = spots[k * 2 + 1]
 		var okr := false
-		for _s in 900:
+		for _s in 1400:
 			var wp: Vector3 = node.city_route(a0, goal)
 			var dv := wp - a0
 			if a0.distance_to(goal) < 0.5:
 				okr = true
 				break
 			var nx := a0 + dv.normalized() * minf(0.3, dv.length())
-			if node.solid_at(nx + Vector3(0, 1, 0)) or (absf(nx.x) < 10.4 and nx.z > -65.4):
+			if node.solid_at(nx + Vector3(0, 1, 0)) or (absf(nx.x) < 16.4 and nx.z > -71.4):
 				break
 			a0 = nx
 		if not okr:
@@ -95,6 +96,8 @@ func _process(_d: float) -> bool:
 		return false
 	if not sim or G.last_result != null or not is_instance_valid(node):
 		print("   结果 ", G.last_result)
+		if sim and is_instance_valid(node):
+			print("   放箭 %d 支，半路被墙、屋、树挡下 %d 支" % [node.shots, node.shots_wasted])
 		check(not sim or worst < 12.0, "%s：没有人久站不动（最久 %.0f 秒）" % [mode, worst])
 		for k in stuck_log:
 			print("    卡住 ", stuck_log[k])
@@ -167,10 +170,10 @@ func _has_work(u) -> bool:
 func _layout_ok() -> bool:
 	for row in node.rows:
 		var zc: float = (float(row.z0) + float(row.z1)) / 2.0
-		if float(row.z0) > -69.9 or float(row.z1) < -100.1 or row.cells.is_empty():
+		if float(row.z0) > -75.9 or float(row.z1) < -121.6 or row.cells.is_empty():
 			return false
 		for cell in row.cells:
-			if not node.solid_at(Vector3((cell[0] + cell[1]) / 2.0, 2, zc)) or minf(absf(cell[0]), absf(cell[1])) < node.ave - 0.01 or maxf(absf(cell[0]), absf(cell[1])) > 57.01:
+			if not node.solid_at(Vector3((cell[0] + cell[1]) / 2.0, 2, zc)) or minf(absf(cell[0]), absf(cell[1])) < node.ave - 0.01 or maxf(absf(cell[0]), absf(cell[1])) > 77.01:
 				print("    院落不对 ", cell, " z ", zc)
 				return false
 		for lx in row.lanes:
@@ -178,7 +181,7 @@ func _layout_ok() -> bool:
 				print("    巷子不通 ", lx, " z ", zc, " ", row.cells)
 				return false
 	for bd in node.bands:
-		for x in [-50.0, -20.0, 0.0, 20.0, 50.0]:
+		for x in [-70.0, -50.0, -20.0, 0.0, 20.0, 50.0, 70.0]:
 			if node.solid_at(Vector3(x, 2, bd[2])):
 				return false
 	return true

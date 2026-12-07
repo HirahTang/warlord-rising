@@ -4,8 +4,9 @@ extends Node3D
 
 const FighterScript = preload("res://scripts/Fighter.gd")
 const HumanoidScript = preload("res://scripts/Humanoid.gd")
-const FIELD_TOTAL := 240      # 场上两军合计至多这么多人；各方上场多少，按投入的总兵力分
-const FIELD_MIN := 50         # 兵再少的一方，场上也至少站这么多（人不够就全上）
+const FIELD_TOTAL := 480      # 场上两军合计至多这么多人；各方上场多少，按投入的总兵力分
+const PALACE_CAP := 40        # 殿内每一方一次至多上这么多人
+const FIELD_MIN := 100         # 兵再少的一方，场上也至少站这么多（人不够就全上）
 
 var b: Dictionary
 var world: Node3D
@@ -26,6 +27,10 @@ var hit_note := ""            # 这一击附带的说明（速度加成、打在
 var spectating := false       # 你倒下了，战斗还在继续
 var spec = null
 var dir_arrow: Polygon2D
+var sun: DirectionalLight3D
+var cam_pos := Vector3.ZERO      # 镜头的位置和朝向，每个物理帧记一次，给士兵判断自己在不在画面里
+var cam_fwd := Vector3.FORWARD
+var sim_lod := false          # 人特别多：远处的兵隔帧才算
 var crowded := false          # 场上人多：远处的人动作更新得更稀，物理帧也放慢些
 var z_min := -68.0
 var player = null
@@ -64,9 +69,14 @@ var gens_down: Array = []       # 被玩家亲手击破的敌将
 var squad_res := {}             # 上阵的亲兵：名册序号 -> {alive, kills}
 # 攻城战：城墙高度、云梯位置。区域 zone：0 城外 1 城头 2 城内
 const WALL_Y := 10.0
-const LADDER_X := [-48.0, -31.0, -15.0, 15.0, 31.0, 48.0]
-const YARD_X := 9.0        # 瓮城内净宽的一半
-const YARD_Z := -64.0      # 瓮城后墙，内门在这里
+const LADDER_X := [-64.0, -43.0, -23.0, 23.0, 43.0, 64.0]
+const GATE_X := 6.6        # 城门、内门门洞净宽的一半
+const YARD_X := 15.0       # 瓮城内净宽的一半
+const CITY_X := 80.0       # 城内半宽
+const JAM_N := 36          # 门洞与瓮城里挤到多少自己人算堵住
+const YARD_Z := -70.0      # 瓮城后墙，内门在这里
+const CITY_Z := -146.0     # 城内最深处（府衙背后）
+const CITY_DEEP := 45.0    # 街坊这一段的进深（从门内横街到府前广场）
 const GATE_HP := 700.0
 var siege := false
 var palace := false
@@ -82,6 +92,15 @@ var bridges: Array = []         # [x 起, x 止]
 var last_stand := false      # 守方只剩这一座城：背水一战，死战不退
 var x_lim := 68.0
 var z_max := 68.0
+var trees: Array = []        # 战场上的树：[x, z, 大小, 是否圆冠, 树根处地面高]；树干挡人、挡箭，树冠不挡
+var tree_grid := {}          # Vector2i(格) -> [树的下标]，一格 8 米
+var shots := 0               # 放出去的箭 / 钉在墙、屋、树干上的箭（测试用）
+var shots_wasted := 0
+var archer_los := true       # 弓手放箭前看箭路（测试里可关掉作对照）
+var team_cul: Array = ["", ""]      # 两军各是哪里的兵（看家兵种的加成）
+var team_branch: Array = [0, 0]     # 两军的寻常士卒走哪条进阶路线（各家不同）
+var naval := false           # 水上相遇：两队船头相抵、船舷相连，在甲板上接舷厮杀；没有马
+var terrain := "plain"       # 野战的地形：sea / mountain / hill / forest / coast / plain（跟着大地图上相遇的地方走）
 var open_field := false      # 野战：场地大得多，两军隔着一段路列阵
 var gap := 30.0              # 两军开战时各离中线多远
 var bio := {}
@@ -151,6 +170,13 @@ func _ready() -> void:
 		z_min = -150.0
 		z_max = 150.0
 		gap = 46.0 if b.type == "bandit" else 72.0
+		terrain = str(b.get("terrain", "plain"))
+		if terrain == "sea":
+			naval = true
+			x_lim = DECK_X - 0.6
+			z_min = -DECK_Z + 0.6
+			z_max = DECK_Z - 0.6
+			gap = 26.0
 	palace = b.type == "palace"
 	add_to_group("battle")
 	last_stand = (siege or palace) and Game.faction_cities(str(b.def_f)).size() <= 1
@@ -161,19 +187,34 @@ func _ready() -> void:
 	looks = [Game.look_of(str(b.att_f), str(b.from) if str(b.from) != "" else str(b.to)), Game.look_of(str(b.def_f), str(b.to))]
 	bio = _biome()
 	arch = _arch()
+	var tfs: Array = [str(b.att_f), str(b.def_f)]
+	for tm in 2:
+		team_cul[tm] = Game.faction_culture(tfs[tm], str(b.to) if (tm == 1 or str(b.from) == "") else str(b.from)) if Game.factions.has(tfs[tm]) else ""
+		team_branch[tm] = hash(tfs[tm]) % 2
 	for k in ["wall", "house", "roof"]:
 		if arch.has(k):
 			var ac := Color(str(arch[k]))
 			if ac.get_luminance() > 0.6:      # 浅色石墙在雪地、大漠的强光下会一片惨白，压暗些
 				ac = ac.darkened(0.22)
 			bio[k] = "#" + ac.to_html(false)
-	if str(bio.name).begins_with("西凉大漠") and Game.cities.has(str(b.to)):
-		var blon := float(Game.cities[b.to].lon)
-		var blat := float(Game.cities[b.to].lat)
+	if str(bio.name).begins_with("西凉大漠") and (Game.cities.has(str(b.to)) or b.has("lon")):
+		var blon := float(b.lon) if b.has("lon") else float(Game.cities[b.to].lon)
+		var blat := float(b.lat) if b.has("lat") else float(Game.cities[b.to].lat)
 		if blon < 97.0:
 			bio["name"] = str(bio.name).replace("西凉大漠", "大漠戈壁")
 		elif blat >= 41.0:
 			bio["name"] = str(bio.name).replace("西凉大漠", "漠北戈壁")
+	if naval:
+		bio.merge({"fog": "#b9d2e0", "fogd": 0.0028, "sky": "#3f78b0", "snow": false}, true)
+	elif terrain == "mountain":
+		bio["rocks"] = int(bio.rocks) * 3 + 40
+		bio["trees"] = int(int(bio.trees) * 0.6)
+		bio["mh"] = float(bio.mh) * 1.5
+	elif terrain == "forest":
+		bio["trees"] = int(bio.trees) * 2 + 120
+		bio["fogd"] = float(bio.fogd) * 1.5
+	elif terrain == "coast":
+		bio["water"] = false
 	_build_env()
 	_spawn_all()
 	if palace:      # 外城一战的伤带进宫城，不重新回满
@@ -211,10 +252,11 @@ func _biome() -> Dictionary:
 		"round": false, "fog": "#c9d6dc", "fogd": 0.0035, "sky": "#4f7fb8", "rocks": 30, "mount": "#5f7458",
 		"mh": 1.0, "wall": "#8d8576", "house": "#b9a98a", "roof": "#4a443c", "water": false, "snow": false}
 	var ci = Game.cities.get(str(b.to), null)
-	if ci == null:
+	if ci == null and not b.has("lon"):
 		return d
-	var lon := float(ci.lon)
-	var lat := float(ci.lat)
+	# 野战看相遇的地方，攻城看那座城
+	var lon := float(b.lon) if b.has("lon") else float(ci.lon)
+	var lat := float(b.lat) if b.has("lat") else float(ci.lat)
 	# 葱岭以西、天竺、雪域：另有风貌
 	var west := ""
 	if lon < 97.0:
@@ -306,7 +348,7 @@ func _build_env() -> void:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
-	var sun := DirectionalLight3D.new()
+	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48, 35, 0)
 	sun.light_energy = 1.35
 	sun.light_color = Color("#fff1dc")
@@ -323,6 +365,9 @@ func _build_env() -> void:
 
 	if palace:
 		_build_palace()
+		return
+	if naval:
+		_build_sea()
 		return
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
@@ -356,22 +401,42 @@ func _build_env() -> void:
 		var a := TAU * i / 26.0 + rng.randf() * 0.2
 		var r := rng.randf_range(260, 380)
 		var h := rng.randf_range(50, 130) * float(bio.mh)
-		_mesh(HumanoidScript.cyl(0.0, h * 1.4, h), mcol.lerp(Color("#8a9aa0"), rng.randf() * 0.5), Vector3(cos(a) * r, h / 2 - 2, sin(a) * r)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF      # 远山不投影，否则高山会把整片战场罩进阴影
+		# 山脚不许伸进战场和城里：高山往外推，再不够就收窄山脚
+		if terrain == "coast" and cos(a) < -0.25:      # 水那一侧没有山
+			continue
+		var clear := 205.0 if open_field else 160.0
+		r = maxf(r, clear + h * 0.9)
+		_mesh(HumanoidScript.cyl(0.0, minf(h * 1.4, r - clear), h), mcol.lerp(Color("#8a9aa0"), rng.randf() * 0.5), Vector3(cos(a) * r, h / 2 - 2, sin(a) * r)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF      # 远山不投影，否则高山会把整片战场罩进阴影
 	# 树：北方尖顶松，南方圆冠阔叶
 	var trunk := HumanoidScript.cyl(0.18, 0.25, 2.4)
 	var n_tree := int(bio.trees) + (80 if b.type == "bandit" else 0)
 	var t_ext := 250.0 if open_field else 170.0
+	if terrain == "forest":      # 密林：树都长在战场上，不往远处撒
+		t_ext = 150.0
 	if open_field:
 		n_tree = int(n_tree * 2.2)
 	for i in n_tree:
 		var p := Vector3(rng.randf_range(-t_ext, t_ext), 0, rng.randf_range(-t_ext, t_ext))
 		var inner := 26.0 if b.type == "bandit" else 64.0
-		if absf(p.x) < inner and absf(p.z) < (gap + 45.0):
+		if terrain == "forest":      # 林子里打：树一直长到阵前，只留两军列阵的那两块空地
+			if absf(p.x) < 30.0 and absf(absf(p.z) - gap - 12.0) < 20.0:
+				continue
+			if rng.randf() < 0.45 and absf(p.x) < inner and absf(p.z) < gap + 45.0:
+				continue
+		elif absf(p.x) < inner and absf(p.z) < (gap + 45.0):
+			continue
+		if terrain == "coast" and p.x < -84.0:
 			continue
 		if siege and p.z < -40 and absf(p.x) < 135:
 			continue
 		p.y = ground_y(p.x, p.z)
 		var sc := rng.randf_range(0.8, 1.6)
+		if absf(p.x) < x_lim + 12.0 and p.z > z_min - 24.0 and p.z < z_max + 24.0:
+			var gk := Vector2i(floori(p.x / 8.0), floori(p.z / 8.0))
+			if not tree_grid.has(gk):
+				tree_grid[gk] = []
+			tree_grid[gk].append(trees.size())
+			trees.append([p.x, p.z, sc, bool(bio.round), p.y])
 		_mesh(trunk, Color("#5a4028"), p + Vector3(0, 1.2 * sc, 0)).scale = Vector3.ONE * sc
 		var tc := Color(str(bio.t0)).lerp(Color(str(bio.t1)), rng.randf())
 		if snow:
@@ -390,6 +455,8 @@ func _build_env() -> void:
 		var p2 := Vector3(rng.randf_range(-r_ext, r_ext), 0.2, rng.randf_range(-r_ext, r_ext))
 		if siege and p2.z < -36:
 			continue
+		if terrain == "coast" and p2.x < -92.0:
+			continue
 		p2.y += ground_y(p2.x, p2.z)
 		var rock := _mesh(HumanoidScript.ball(0.6), Color("#77736a") if not snow else Color("#b8bcc0"), p2)
 		rock.scale = Vector3(rng.randf_range(0.6, 1.8), rng.randf_range(0.4, 0.9), rng.randf_range(0.6, 1.8))
@@ -399,6 +466,14 @@ func _build_env() -> void:
 			var wp := Vector3((rng.randf_range(150, 230) if open_field else rng.randf_range(72, 150)) * (1.0 if i % 2 == 0 else -1.0), 0.04, rng.randf_range(-30, 120))
 			var pond := _mesh(HumanoidScript.cyl(1.0, 1.0, 0.04, 20), Color("#4f86b8"), wp)
 			pond.scale = Vector3(rng.randf_range(8, 18), 1, rng.randf_range(6, 12))
+	if terrain == "coast":      # 水边：西侧是一片浅滩，再外头是水
+		var sea := _mesh(HumanoidScript.box(Vector3(360.0, 0.1, 900.0)), Color("#2f6f93"), Vector3(-276.0, -0.75, 0.0))
+		sea.material_override.roughness = 0.15
+		sea.material_override.metallic = 0.3
+		sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for i in 5:      # 泊在岸边的船
+			var bz := -120.0 + i * 60.0 + rng.randf_range(-12.0, 12.0)
+			_ship(Vector3(-142.0 - rng.randf_range(0.0, 26.0), -0.75, bz), 7.0, 26.0, Color("#b9ab8c"), rng.randf_range(-0.5, 0.5))
 	if siege:
 		_build_wall()
 		_build_city(rng)
@@ -443,6 +518,8 @@ func _grass(rng: RandomNumberGenerator, snow: bool) -> void:
 		var z := rng.randf_range(-165.0, 165.0) if open_field else rng.randf_range(-60.0, 125.0)
 		if siege and z < -38.0:
 			continue
+		if terrain == "coast" and x < -90.0:
+			continue
 		var sc := rng.randf_range(0.5, 1.1)
 		var b := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(-0.25, 0.25))
 		mm.set_instance_transform(k, Transform3D(b.scaled(Vector3(sc, sc * rng.randf_range(0.7, 1.4), sc)), Vector3(x, ground_y(x, z) + 0.12 * sc, z)))
@@ -464,6 +541,8 @@ func _make_terrain(rng: RandomNumberGenerator, gm: StandardMaterial3D) -> void:
 	var spec: Array = {"西凉大漠": [0.9, 4, 2.0, 4.0], "大漠戈壁": [0.9, 4, 2.0, 4.0], "漠北戈壁": [0.7, 3, 2.0, 4.0], "北地草原": [0.5, 3, 2.0, 4.0], "巴蜀山地": [0.8, 5, 4.0, 8.0],
 		"岭南丛林": [0.6, 4, 3.0, 5.0], "江南水乡": [0.3, 2, 2.0, 3.0], "雪域高原": [0.9, 5, 4.0, 8.0],
 		"天竺丛林": [0.6, 4, 3.0, 5.0], "恒河平原": [0.3, 2, 2.0, 3.0], "西陲高地": [0.6, 3, 2.0, 5.0], "地中海岸": [0.6, 3, 2.0, 5.0], "欧陆林野": [0.5, 3, 2.0, 4.0]}.get(str(bio.name).split(" ")[0], [0.35, 2, 2.0, 3.0])
+	var tk: float = {"mountain": 2.4, "hill": 1.5, "forest": 1.1, "coast": 0.6}.get(terrain, 1.0)      # 山里起伏大，水边平
+	spec = [float(spec[0]) * tk, int(spec[1]) + (4 if terrain == "mountain" else (2 if terrain == "hill" else 0)), float(spec[2]) * tk, float(spec[3]) * tk]
 	relief = float(spec[0])
 	ph = [rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU]
 	for i in int(spec[1]):
@@ -500,6 +579,8 @@ func _make_terrain(rng: RandomNumberGenerator, gm: StandardMaterial3D) -> void:
 
 # 某处的地面高度（宫殿、城内、城墙根都是平的）
 func ground_y(x: float, z: float) -> float:
+	if naval:      # 甲板是平的；出了船舷就是水
+		return 0.0 if (absf(x) <= DECK_X and absf(z) <= DECK_Z) else -2.9
 	if palace or relief == 0.0:
 		return 0.0
 	var y := relief * ((sin(x * 0.13 + ph[0]) * cos(z * 0.11 + ph[1]) + 1.0) * 0.5 + (sin(x * 0.31 + z * 0.27 + ph[2]) + 1.0) * 0.2)
@@ -510,8 +591,68 @@ func ground_y(x: float, z: float) -> float:
 	if siege:
 		y *= smoothstep(-36.0, -20.0, z)
 	if open_field:
-		return y * (1.0 - smoothstep(150.0, 180.0, absf(x))) * (1.0 - smoothstep(160.0, 180.0, absf(z)))
+		y = y * (1.0 - smoothstep(150.0, 180.0, absf(x))) * (1.0 - smoothstep(160.0, 180.0, absf(z)))
+		if terrain == "coast":      # 往西渐渐没进水里
+			y = lerpf(y, -1.5, smoothstep(-84.0, -128.0, x))
+		return y
 	return y * (1.0 - smoothstep(92.0, 116.0, absf(x))) * (1.0 - smoothstep(92.0, 116.0, z))
+
+
+# 一条船：船身、甲板、桅杆和帆。at 是船身中心（y = 甲板面），length 沿 Z
+func _ship(at: Vector3, w: float, length: float, sail: Color, yaw := 0.0, mast_z := 0.0) -> void:
+	var n := Node3D.new()
+	n.position = at
+	n.rotation.y = yaw
+	world.add_child(n)
+	_mesh(HumanoidScript.box(Vector3(w - 0.3, 3.2, length)), Color("#4a3524"), Vector3(0, -1.62, 0), n)
+	_mesh(HumanoidScript.box(Vector3(w, 0.06, length)), Color("#7d6242"), Vector3(0, -0.03, 0), n)
+	for k in int(length / 4.0):      # 甲板的板缝
+		_mesh(HumanoidScript.box(Vector3(w, 0.012, 0.08)), Color("#4f3c28"), Vector3(0, 0.006, -length / 2.0 + 2.0 + k * 4.0), n).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mh := length * 0.34 + 4.0
+	_mesh(HumanoidScript.cyl(0.2, 0.3, mh), Color("#3a2a1a"), Vector3(0, mh / 2.0, mast_z), n)
+	_mesh(HumanoidScript.cyl(0.08, 0.08, w * 0.8), Color("#3a2a1a"), Vector3(0, mh - 0.6, mast_z), n).rotation.z = PI / 2
+	_mesh(HumanoidScript.box(Vector3(w * 0.74, mh * 0.5, 0.08)), sail, Vector3(0, mh - 0.8 - mh * 0.25, mast_z + 0.15), n)
+
+
+# 水战：两队各四条船，船舷用铁索连着、船头相抵，甲板连成一片；四周是水
+const DECK_X := 30.0
+const DECK_Z := 56.0
+
+func _build_sea() -> void:
+	var sea := _mesh(HumanoidScript.box(Vector3(1600.0, 0.1, 1600.0)), Color("#2b6a8f"), Vector3(0, -2.3, 0))
+	sea.material_override.roughness = 0.12
+	sea.material_override.metallic = 0.35
+	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(str(b.get("lon", 0.0)) + str(b.get("lat", 0.0)))
+	var sw := DECK_X / 2.0
+	for team in 2:
+		var back := 1.0 if team == 0 else -1.0
+		var sail: Color = Color("#d8cfb4").lerp(colors[team], 0.35)
+		for i in 4:
+			var cx := -DECK_X + sw / 2.0 + i * sw
+			_ship(Vector3(cx, 0, back * DECK_Z / 2.0), sw, DECK_Z, sail, 0.0, back * 9.0)
+			# 船尾的舵楼（在船舷外，不占甲板）
+			_mesh(HumanoidScript.box(Vector3(sw - 2.0, 3.4, 6.0)), Color("#5a4028"), Vector3(cx, -0.4, back * (DECK_Z + 3.2)))
+			_mesh(HumanoidScript.box(Vector3(sw - 1.0, 0.3, 7.0)), Color(str(bio.roof)), Vector3(cx, 1.45, back * (DECK_Z + 3.2)))
+		for sx in [-1.0, 1.0]:      # 两舷的女墙
+			_mesh(HumanoidScript.box(Vector3(0.3, 1.1, DECK_Z)), Color("#4a3524"), Vector3(sx * (DECK_X + 0.15), 0.55, back * DECK_Z / 2.0))
+		_standard(Vector3(-5.0, 0, back * (DECK_Z - 2.5)), str(b.att_f) if team == 0 else str(b.def_f), 9.0)
+	for i in 3:      # 船舷之间的铁索
+		var gx := -DECK_X + sw * (i + 1)
+		_mesh(HumanoidScript.box(Vector3(0.12, 0.05, DECK_Z * 2.0 - 4.0)), Color("#2a2a2a"), Vector3(gx, 0.03, 0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_mesh(HumanoidScript.box(Vector3(DECK_X * 2.0, 0.05, 1.6)), Color("#6a5236"), Vector3(0, 0.03, 0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF      # 船头相抵处的跳板
+	# 远处：别的船，几座小岛
+	for i in 9:
+		var a := rng.randf() * TAU
+		var r := rng.randf_range(110.0, 260.0)
+		_ship(Vector3(cos(a) * r, -0.9, sin(a) * r), 8.0, 30.0, Color("#d8cfb4").lerp(colors[i % 2], 0.35), rng.randf() * TAU)
+	var mcol := Color(str(bio.mount))
+	for i in 7:
+		var a2 := rng.randf() * TAU
+		var r2 := rng.randf_range(360.0, 520.0)
+		var h := rng.randf_range(18.0, 46.0)
+		_mesh(HumanoidScript.cyl(0.0, h * 2.4, h), mcol.lerp(Color("#8a9aa0"), 0.3), Vector3(cos(a2) * r2, h / 2.0 - 2.4, sin(a2) * r2)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _banner(pos: Vector3, col: Color) -> void:
@@ -636,10 +777,12 @@ func _build_wall() -> void:
 	var stone := Color(str(bio.wall))
 	var dark := Color(str(arch.eave))
 	var pillar := Color(str(arch.pillar))
+	var ge := GATE_X + 0.9      # 门洞边沿（墙身从这里起）
+	var gi := GATE_X + 0.5      # 内门边沿
 	# 城墙分左右两段，中间留出门洞
 	for sx in [-1.0, 1.0]:
-		_mesh(HumanoidScript.box(Vector3(126, WALL_Y, 6)), stone, Vector3(sx * 67.0, WALL_Y / 2, -51))
-	_mesh(HumanoidScript.box(Vector3(8, WALL_Y - 6.0, 6)), stone, Vector3(0, 6.0 + (WALL_Y - 6.0) / 2, -51))
+		_mesh(HumanoidScript.box(Vector3(130.0 - ge, WALL_Y, 6)), stone, Vector3(sx * (130.0 + ge) / 2.0, WALL_Y / 2, -51))
+	_mesh(HumanoidScript.box(Vector3(ge * 2.0, WALL_Y - 6.0, 6)), stone, Vector3(0, 6.0 + (WALL_Y - 6.0) / 2, -51))
 	for i in 65:
 		var mp := Vector3(-128 + i * 4.0, WALL_Y + 0.65, -48.4)
 		_mesh(HumanoidScript.box(Vector3(2.0, 1.3, 0.8)), stone.lightened(0.08), mp)
@@ -655,34 +798,35 @@ func _build_wall() -> void:
 	gate_node = Node3D.new()
 	world.add_child(gate_node)
 	for sx in [-1.0, 1.0]:
-		_mesh(HumanoidScript.box(Vector3(3.9, 6.0, 0.5)), Color("#3a2416"), Vector3(sx * 2.0, 3.0, -48.2), gate_node)
+		_mesh(HumanoidScript.box(Vector3(ge - 0.1, 6.0, 0.5)), Color("#3a2416"), Vector3(sx * ge / 2.0, 3.0, -48.2), gate_node)
 		for k in 3:
-			_mesh(HumanoidScript.box(Vector3(3.9, 0.25, 0.56)), Color("#2a2a2e"), Vector3(sx * 2.0, 1.2 + k * 1.8, -48.2), gate_node)
+			_mesh(HumanoidScript.box(Vector3(ge - 0.1, 0.25, 0.56)), Color("#2a2a2e"), Vector3(sx * ge / 2.0, 1.2 + k * 1.8, -48.2), gate_node)
 	# 凹字形门阙：城门缩在两座突出的墩台之间，攻门的人三面受敌
+	var pier := GATE_X + 5.4
 	for sx in [-1.0, 1.0]:
-		_mesh(HumanoidScript.box(Vector3(5.0, WALL_Y + 2.6, 3.8)), stone.darkened(0.05), Vector3(sx * 8.5, (WALL_Y + 2.6) / 2, -46.3))
-		_mesh(HumanoidScript.box(Vector3(5.6, 0.5, 4.4)), dark, Vector3(sx * 8.5, WALL_Y + 2.85, -46.3))
+		_mesh(HumanoidScript.box(Vector3(5.0, WALL_Y + 2.6, 3.8)), stone.darkened(0.05), Vector3(sx * pier, (WALL_Y + 2.6) / 2, -46.3))
+		_mesh(HumanoidScript.box(Vector3(5.6, 0.5, 4.4)), dark, Vector3(sx * pier, WALL_Y + 2.85, -46.3))
 		for k in 3:
-			_mesh(HumanoidScript.box(Vector3(1.0, 0.9, 0.6)), stone.lightened(0.08), Vector3(sx * 8.5 + (k - 1) * 1.9, WALL_Y + 3.5, -44.6))
+			_mesh(HumanoidScript.box(Vector3(1.0, 0.9, 0.6)), stone.lightened(0.08), Vector3(sx * pier + (k - 1) * 1.9, WALL_Y + 3.5, -44.6))
 	# 瓮城：外门之内再围一圈墙，尽头才是内门
 	var yh := 8.0
 	var yd := -54.0 - (YARD_Z - 1.4)
 	for sx in [-1.0, 1.0]:
 		_mesh(HumanoidScript.box(Vector3(1.4, yh, yd)), stone.darkened(0.04), Vector3(sx * (YARD_X + 0.7), yh / 2, -54.0 - yd / 2))
 		_mesh(HumanoidScript.box(Vector3(1.9, 0.4, yd + 0.4)), dark, Vector3(sx * (YARD_X + 0.7), yh + 0.2, -54.0 - yd / 2))
-		var bw := YARD_X + 1.4 - 3.6
-		_mesh(HumanoidScript.box(Vector3(bw, yh, 1.4)), stone.darkened(0.04), Vector3(sx * (3.6 + bw / 2), yh / 2, YARD_Z - 0.7))
-	_mesh(HumanoidScript.box(Vector3(7.2, yh - 5.6, 1.4)), stone.darkened(0.04), Vector3(0, 5.6 + (yh - 5.6) / 2, YARD_Z - 0.7))
+		var bw := YARD_X + 1.4 - gi
+		_mesh(HumanoidScript.box(Vector3(bw, yh, 1.4)), stone.darkened(0.04), Vector3(sx * (gi + bw / 2), yh / 2, YARD_Z - 0.7))
+	_mesh(HumanoidScript.box(Vector3(gi * 2.0, yh - 5.6, 1.4)), stone.darkened(0.04), Vector3(0, 5.6 + (yh - 5.6) / 2, YARD_Z - 0.7))
 	_mesh(HumanoidScript.box(Vector3(YARD_X * 2 + 3.2, 0.4, 1.9)), dark, Vector3(0, yh + 0.2, YARD_Z - 0.7))
 	gate2_node = Node3D.new()
 	world.add_child(gate2_node)
 	for sx in [-1.0, 1.0]:
-		_mesh(HumanoidScript.box(Vector3(3.5, 5.6, 0.45)), Color("#3a2416"), Vector3(sx * 1.8, 2.8, YARD_Z - 0.7), gate2_node)
+		_mesh(HumanoidScript.box(Vector3(gi - 0.1, 5.6, 0.45)), Color("#3a2416"), Vector3(sx * gi / 2.0, 2.8, YARD_Z - 0.7), gate2_node)
 		for k in 3:
-			_mesh(HumanoidScript.box(Vector3(3.5, 0.22, 0.5)), Color("#2a2a2e"), Vector3(sx * 1.8, 1.1 + k * 1.7, YARD_Z - 0.7), gate2_node)
+			_mesh(HumanoidScript.box(Vector3(gi - 0.1, 0.22, 0.5)), Color("#2a2a2e"), Vector3(sx * gi / 2.0, 1.1 + k * 1.7, YARD_Z - 0.7), gate2_node)
 	# 城楼架在柱子上，不挡城头走道
 	for x in [0.0, -60.0, 60.0, -120.0, 120.0]:
-		var w := 22.0 if x == 0.0 else 11.0
+		var w := 30.0 if x == 0.0 else 11.0
 		var blk: bool = str(arch.tower) == "block"
 		for px in [-w / 2 + 0.6, w / 2 - 0.6]:
 			for pz in [-48.6, -53.4]:
@@ -715,10 +859,11 @@ func _build_wall() -> void:
 		_mesh(HumanoidScript.box(Vector3(260, 0.06, mw)), water, Vector3(0, 0.02, mz)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		for ez in [MOAT_Z0 - 0.2, MOAT_Z1 + 0.2]:
 			_mesh(HumanoidScript.box(Vector3(260, 0.3, 0.4)), stone.darkened(0.15), Vector3(0, 0.1, ez))
-		bridges.append([-3.8, 3.8])
-		_mesh(HumanoidScript.box(Vector3(7.6, 0.3, mw + 1.4)), stone.lightened(0.05), Vector3(0, 0.12, mz))
+		var bx := GATE_X + 0.7      # 石桥和城门一样宽
+		bridges.append([-bx, bx])
+		_mesh(HumanoidScript.box(Vector3(bx * 2.0, 0.3, mw + 1.4)), stone.lightened(0.05), Vector3(0, 0.12, mz))
 		for sx in [-1.0, 1.0]:
-			_mesh(HumanoidScript.box(Vector3(0.35, 0.8, mw + 1.4)), stone, Vector3(sx * 3.8, 0.55, mz))
+			_mesh(HumanoidScript.box(Vector3(0.35, 0.8, mw + 1.4)), stone, Vector3(sx * bx, 0.55, mz))
 		for x in LADDER_X:
 			bridges.append([x - 1.6, x + 1.6])
 			_mesh(HumanoidScript.box(Vector3(3.2, 0.16, mw + 1.0)), Color("#6b4a2b"), Vector3(x, 0.1, mz))
@@ -737,11 +882,11 @@ func _build_wall() -> void:
 
 # 国都的殿堂按城池规模分三等：小城是木构的府衙正堂，中城是王府，大城是重檐列柱的皇宫大殿
 const HALLS := {
-	1: {"name": "府衙", "w": 11.0, "back": -16.0, "front": 20.0, "h": 7.0, "rows": [6.5], "gap": 7.0,
+	1: {"name": "府衙", "w": 16.0, "back": -22.0, "front": 28.0, "h": 7.5, "rows": [9.5], "gap": 7.0,
 		"pillar": "#6b4a2b", "wall": "#8a7a5c", "floor": "#6a5a44", "carpet": false, "dais": 0.3, "grand": false},
-	2: {"name": "王府", "w": 14.5, "back": -22.0, "front": 26.0, "h": 9.5, "rows": [8.5], "gap": 8.0,
+	2: {"name": "王府", "w": 21.0, "back": -30.0, "front": 36.0, "h": 10.5, "rows": [12.5], "gap": 8.0,
 		"pillar": "#8a2a1e", "wall": "#8a3a2a", "floor": "#5a3a2a", "carpet": true, "dais": 0.6, "grand": false},
-	3: {"name": "皇宫", "w": 21.0, "back": -30.0, "front": 36.0, "h": 13.0, "rows": [8.0, 15.5], "gap": 8.0,
+	3: {"name": "皇宫", "w": 30.0, "back": -40.0, "front": 48.0, "h": 14.0, "rows": [11.5, 22.0], "gap": 8.0,
 		"pillar": "#9a2418", "wall": "#8a2a1e", "floor": "#4a2e22", "carpet": true, "dais": 1.0, "grand": true},
 }
 var hall := {}
@@ -808,7 +953,7 @@ func _build_palace() -> void:
 			_mesh(HumanoidScript.box(Vector3(w * 2 + 3, 0.25, 0.9)), gold.darkened(0.2), Vector3(0, h - 0.4, bz))
 		bz += float(hall.gap)
 	_mesh(HumanoidScript.box(Vector3(w * 2 + 3, h, 1.2)), wallc, Vector3(0, h / 2, back - 8.0))
-	var door := 5.5 if grand else 4.0
+	var door := 8.0 if grand else 6.0
 	for sx in [-1.0, 1.0]:      # 殿门两侧
 		_mesh(HumanoidScript.box(Vector3(w + 1.0 - door, h, 1.2)), wallc, Vector3(sx * (door + (w + 1.0 - door) / 2), h / 2, front + 4.0))
 	_mesh(HumanoidScript.box(Vector3(door * 2, h * 0.3, 1.2)), wallc, Vector3(0, h * 0.85, front + 4.0))
@@ -933,11 +1078,36 @@ func _plan_city(rng: RandomNumberGenerator) -> void:
 			wr = [5.6, 5.6]
 			lr = [6.0, 10.0]
 			ave = 10.5
+	ave += 4.0      # 中央大街加宽：两道门都宽了，街也得容得下
+	# 城大了，屋舍不跟着放大：院落反而小一号，多排几列、多排几排，街巷就多出来了
+	if plan != "camp":      # 毡帐一格一顶，大小不动
+		wr = [maxf(4.0, float(wr[0]) * 0.65), maxf(5.0, float(wr[1]) * 0.65)]
+	if ncol > 0:
+		ncol = maxi(ncol, int((CITY_X - 4.4 - ave + float(lr[0])) / (5.5 + float(lr[0]))))
 	rows.clear()
 	bands.clear()
 	nooks.clear()
-	var z := -70.0
-	bands.append([-55.4, z, -67.6])
+	# 纵深加大了：院落略浅一些，照原来的排法一排排往里接着排，排满为止
+	var d2: Array = []
+	var s2: Array = []
+	var acc := 0.0
+	var k := 0
+	while true:
+		var d := float(depths[k % depths.size()]) * 0.8
+		if acc + d > CITY_DEEP:
+			break
+		d2.append(d)
+		acc += d
+		var st := float(streets[k % streets.size()])
+		if acc + st + float(depths[(k + 1) % depths.size()]) * 0.8 > CITY_DEEP:
+			break
+		s2.append(st)
+		acc += st
+		k += 1
+	depths = d2
+	streets = s2
+	var z := YARD_Z - 6.0
+	bands.append([-55.4, z, YARD_Z - 3.6])
 	for ri in depths.size():
 		var row := {"z0": z, "z1": z - float(depths[ri]), "cells": [], "lanes": [0.0]}
 		var half: Array = []      # 等宽时先排一边，另一边照抄
@@ -947,7 +1117,7 @@ func _plan_city(rng: RandomNumberGenerator) -> void:
 				if sg < 0.0:
 					spans = half
 				else:
-					var w: float = (55.6 - ave - (ncol - 1) * float(lr[0])) / ncol
+					var w: float = (CITY_X - 4.4 - ave - (ncol - 1) * float(lr[0])) / ncol
 					for ci in ncol:
 						spans.append([ave + ci * (w + float(lr[0])), ave + ci * (w + float(lr[0])) + w])
 					half = spans
@@ -955,8 +1125,8 @@ func _plan_city(rng: RandomNumberGenerator) -> void:
 				var x := ave + rng.randf_range(0.0, 1.2)
 				while true:
 					var w2 := rng.randf_range(float(wr[0]), float(wr[1]))
-					if x + w2 > 57.0:
-						w2 = 57.0 - x
+					if x + w2 > CITY_X - 3.0:
+						w2 = CITY_X - 3.0 - x
 						if w2 < float(wr[0]) * 0.8:
 							break
 					if plan == "maze" and spans.size() == 2 and ri == 1 and sg > 0.0:
@@ -965,7 +1135,7 @@ func _plan_city(rng: RandomNumberGenerator) -> void:
 						continue
 					spans.append([x, x + w2])
 					x += w2 + rng.randf_range(float(lr[0]), float(lr[1]))
-					if x > 57.0 - float(wr[0]) * 0.8:
+					if x > CITY_X - 3.0 - float(wr[0]) * 0.8:
 						break
 			var prev := -1.0
 			var last := ave
@@ -977,16 +1147,16 @@ func _plan_city(rng: RandomNumberGenerator) -> void:
 					row.lanes.append(sg * (prev + float(sp[0])) / 2.0)
 				prev = float(sp[1])
 				last = prev
-			if last <= 57.5:
-				row.lanes.append(sg * (last + 60.0) / 2.0)      # 贴着城墙的环城巷
+			if last <= CITY_X - 2.5:
+				row.lanes.append(sg * (last + CITY_X) / 2.0)      # 贴着城墙的环城巷
 		rows.append(row)
 		for lx in row.lanes:
-			if lx != 0.0 and absf(lx) < 50.0:
+			if lx != 0.0 and absf(lx) < CITY_X - 10.0:
 				nooks.append(Vector3(lx, 0, (float(row.z0) + float(row.z1)) / 2.0))
 		z = float(row.z1) - (float(streets[ri]) if ri < streets.size() else 0.0)
 		if ri < streets.size():
 			bands.append([float(row.z1), z, (float(row.z1) + z) / 2.0])
-	bands.append([float(rows[-1].z1), -121.0, -105.0])
+	bands.append([float(rows[-1].z1), CITY_Z, CITY_Z + 16.0])
 
 
 # 城内：门内横街、中央大街、几条横街、府衙前广场；院落是一块块实心的障碍，中间是巷子
@@ -994,11 +1164,13 @@ func _build_city(rng: RandomNumberGenerator) -> void:
 	var wallc := Color(str(bio.wall))
 	var housec := Color(str(bio.house))
 	var roofc := Color(str(bio.roof))
-	var pave := _mesh(HumanoidScript.box(Vector3(124, 0.06, 70)), Color("#8a8272") if not bio.snow else Color("#cfd4d8"), Vector3(0, 0.03, -89))
+	var clen := -54.0 - (CITY_Z - 3.0)      # 城内从城墙到后墙的进深
+	var cmid := -54.0 - clen / 2.0
+	var pave := _mesh(HumanoidScript.box(Vector3(CITY_X * 2.0 + 4.0, 0.06, clen)), Color("#8a8272") if not bio.snow else Color("#cfd4d8"), Vector3(0, 0.03, cmid))
 	pave.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_mesh(HumanoidScript.box(Vector3(130, 7, 2)), wallc, Vector3(0, 3.5, -123))
+	_mesh(HumanoidScript.box(Vector3(CITY_X * 2.0 + 10.0, 7, 2)), wallc, Vector3(0, 3.5, CITY_Z - 2.0))
 	for sx in [-1.0, 1.0]:
-		_mesh(HumanoidScript.box(Vector3(2, 7, 70)), wallc, Vector3(sx * 62.0, 3.5, -89))
+		_mesh(HumanoidScript.box(Vector3(2, 7, clen)), wallc, Vector3(sx * (CITY_X + 2.0), 3.5, cmid))
 	var fw := wallc.darkened(0.18)
 	_plan_city(rng)
 	var homes := str(arch.homes)
@@ -1059,7 +1231,7 @@ func _build_city(rng: RandomNumberGenerator) -> void:
 					roof.scale = Vector3(hw * 0.78, 2.6 if homes == "thatch" else 1.8, depth * 0.78)
 				_mesh(HumanoidScript.box(Vector3(1.2, 2.0, 0.1)), Color("#3a2416"), c + Vector3(0, 1.0, door_z))
 	# 府衙
-	var hall := Vector3(0, 0, -115)
+	var hall := Vector3(0, 0, CITY_Z + 6.0)
 	_solid(hall + Vector3(0, 3, 0), Vector3(26, 6, 9))
 	_mesh(HumanoidScript.box(Vector3(28, 1.0, 11)), wallc.darkened(0.1) if str(arch.hall) != "chinese" else Color("#8d8576"), hall + Vector3(0, 0.5, 0))
 	match str(arch.hall):
@@ -1118,12 +1290,13 @@ func _build_city(rng: RandomNumberGenerator) -> void:
 			_mesh(HumanoidScript.box(Vector3(29, 0.7, 12)), roofc, hall + Vector3(0, 6.3, 0))
 			_mesh(HumanoidScript.box(Vector3(18, 2.2, 6)), Color(str(arch.pillar)), hall + Vector3(0, 7.7, 0))
 			_mesh(HumanoidScript.box(Vector3(22, 0.7, 9)), roofc, hall + Vector3(0, 9.1, 0))
-	_standard(Vector3(-16.5, 0, -108), str(b.def_f), 9.0)
-	_standard(Vector3(13.5, 0, -108), str(b.def_f), 9.0)
+	_standard(Vector3(-16.5, 0, CITY_Z + 13.0), str(b.def_f), 9.0)
+	_standard(Vector3(13.5, 0, CITY_Z + 13.0), str(b.def_f), 9.0)
 	for sx in [-1.0, 1.0]:      # 街口灯柱
-		for z in [-68.0, -79.0, -85.0, -100.0]:
-			_mesh(HumanoidScript.cyl(0.08, 0.1, 2.6), Color("#3a2a1a"), Vector3(sx * 6.4, 1.3, z))
-			_mesh(HumanoidScript.box(Vector3(0.4, 0.5, 0.4)), Color("#d8a03a"), Vector3(sx * 6.4, 2.7, z))
+		for bd in bands:      # 每条横街口一对
+			var z: float = bd[2]
+			_mesh(HumanoidScript.cyl(0.08, 0.1, 2.6), Color("#3a2a1a"), Vector3(sx * (ave - 1.8), 1.3, z))
+			_mesh(HumanoidScript.box(Vector3(0.4, 0.5, 0.4)), Color("#d8a03a"), Vector3(sx * (ave - 1.8), 2.7, z))
 
 
 # 守军分兵：三成上城头（弓手优先），三成半留守城内，其余出城迎战；最强的武将坐镇府衙
@@ -1144,25 +1317,25 @@ func _garrison() -> void:
 	var n_wall := int(n * (0.5 if hold else 0.3))
 	var n_in := (n - n_wall) if hold else int(n * 0.35)
 	for i in n_wall:
-		sol[i].place(Vector3(lerpf(-44.0, 44.0, (i + 0.5) / n_wall), WALL_Y, -49.9), 1)
+		sol[i].place(Vector3(lerpf(-CITY_X + 16.0, CITY_X - 16.0, (i + 0.5) / n_wall), WALL_Y, -49.9), 1)
 	var mi := 0
 	for i in n_in:
 		if i % 4 == 3 and not nooks.is_empty():      # 四个里有一个伏在巷子里
 			sol[n - 1 - i].place(nooks[(i / 4) % nooks.size()] + Vector3(0, 0, ((i / 4 / nooks.size()) % 3 - 1) * 1.3), 2)
 		else:
-			sol[n - 1 - i].place(Vector3((mi % 6 - 2.5) * 2.0, 0, -84.0 - (mi / 6) * 2.4), 2)
+			sol[n - 1 - i].place(Vector3((mi % 10 - 4.5) * 2.0, 0, YARD_Z - 20.0 - (mi / 10) * 2.4), 2)
 			mi += 1
 	var best = null
 	for u in rest:
 		if u.is_general and (best == null or u.war > best.war):
 			best = u
 	if best != null and n_in > 0:
-		best.place(Vector3(0, 0, -103), 2)
+		best.place(Vector3(0, 0, CITY_Z + 18.0), 2)
 	if hold:
 		var k := 0
 		for u in rest:
 			if u != best:
-				u.place(Vector3((k % 4 - 1.5) * 2.8, 0, -71.0 - (k / 4 % 5) * 2.6), 2)      # 中央大街上待命
+				u.place(Vector3((k % 4 - 1.5) * 2.8, 0, YARD_Z - 7.0 - (k / 4 % 5) * 2.6), 2)      # 中央大街上待命
 				k += 1
 	if defense == "wall":
 		player.place(Vector3(6, WALL_Y, -51), 1)
@@ -1248,7 +1421,7 @@ func hit_gate(power: float, inner := false) -> void:
 
 func _planks(z0: float, z1: float) -> void:      # 碎门板
 	for k in 5:
-		var pl := _mesh(HumanoidScript.box(Vector3(1.6, 0.12, 2.6)), Color("#3a2416"), Vector3(randf_range(-3.0, 3.0), 0.08, randf_range(z0, z1)))
+		var pl := _mesh(HumanoidScript.box(Vector3(1.6, 0.12, 2.6)), Color("#3a2416"), Vector3(randf_range(-GATE_X, GATE_X), 0.08, randf_range(z0, z1)))
 		pl.rotation.y = randf() * TAU
 
 
@@ -1260,18 +1433,24 @@ func breached() -> bool:
 # 过城门的路：对准门洞，穿瓮城，过内门。inward = 往城里去
 func gate_path(p: Vector3, sx: float, inward: bool) -> Vector3:
 	if inward:
-		if p.z > -46.0:
-			return Vector3(sx, 0, -45.2) if absf(p.x - sx) > 1.0 else Vector3(sx, 0, -60.0)
-		if p.z > YARD_Z + 2.5 and absf(p.x - sx) > 0.9:
-			return Vector3(sx, 0, YARD_Z + 2.0)
-		return Vector3(sx, 0, YARD_Z - 4.0)
+		# 人在门洞的宽度以内就照直往里走，不在才靠到最近的门边——不再各找各的“车道”：
+		# 从桥上下来的人原先要在门槛前横着换道，你往左我往右，顶成一堆谁也进不去
+		var g1 := GATE_X - 0.7
+		var gx := clampf(p.x, -g1, g1)
+		if p.z > -47.0:      # 还在墙外（墙面在 -46.6）：被挤到门洞两旁的，先退回门前对正再进
+			if absf(p.x) > GATE_X + 2.5 and absf(p.x) < GATE_X + 9.4 and p.z < -43.2:      # 贴着墙根过来：门阙的墩台挡着，从墩台外沿绕过去
+				return Vector3(signf(p.x) * (GATE_X + 1.9), 0, -43.9)
+			return Vector3(gx, 0, -45.2) if absf(p.x) > GATE_X - 0.2 else Vector3(gx, 0, -60.0)
+		if p.z > YARD_Z + 2.5 and absf(p.x) > GATE_X - 0.5:
+			return Vector3(gx, 0, YARD_Z + 2.0)
+		return Vector3(gx, 0, YARD_Z - 4.0)
 	if p.z < YARD_Z - 1.0:
-		if absf(p.x) > 2.4 or p.z < YARD_Z - 4.5:
-			return Vector3(clampf(p.x, -2.0, 2.0), 0, YARD_Z - 3.4)
+		if absf(p.x) > GATE_X - 0.7 or p.z < YARD_Z - 4.5:
+			return Vector3(clampf(p.x, -GATE_X + 1.1, GATE_X - 1.1), 0, YARD_Z - 3.4)
 		return Vector3(p.x, 0, -60.0)
-	if p.z < -56.5 and absf(p.x) > 2.6:
-		return Vector3(clampf(p.x, -2.0, 2.0), 0, -57.5)
-	return Vector3(clampf(p.x, -2.4, 2.4), 0, -44.0)
+	if p.z < -56.5 and absf(p.x) > GATE_X - 0.5:
+		return Vector3(clampf(p.x, -GATE_X + 1.1, GATE_X - 1.1), 0, -57.5)
+	return Vector3(clampf(p.x, -GATE_X + 0.7, GATE_X - 0.7), 0, -44.0)
 
 
 # 每半秒数一次：门洞与瓮城里挤了多少自己人，城头上站了多少守军
@@ -1282,18 +1461,18 @@ func _count_crowd() -> void:
 		for u in units[t]:
 			if u.dead:
 				continue
-			if u.zone == 0 and u.position.z < -43.5 and absf(u.position.x) < 10.0:
+			if u.zone == 0 and u.position.z < -43.5 and absf(u.position.x) < YARD_X + 1.0:
 				c += 1
 			elif t == 1 and u.zone == 1:
 				wall_men += 1
-		jam[t] = c >= 16
+		jam[t] = c >= JAM_N
 
 
 # 城墙、门洞、城内的活动范围（代替碰撞体）。顺带更新所在区域。
 func constrain(f) -> void:
 	var p: Vector3 = f.position
 	if f.zone == 1:
-		p.x = clampf(p.x, -58.0, 58.0)
+		p.x = clampf(p.x, -CITY_X + 2.0, CITY_X - 2.0)
 		p.z = clampf(p.z, -53.2, -49.2)
 	else:
 		if f.zone == 0:
@@ -1315,16 +1494,16 @@ func constrain(f) -> void:
 				if not gate_open:
 					p.z = -46.6      # 城门关着：谁也过不去
 				elif p.z > -55.4:    # 墙身这一段只有门洞能过
-					if absf(p.x) < 3.4:
-						p.x = clampf(p.x, -3.1, 3.1)
+					if absf(p.x) < GATE_X + 0.3:
+						p.x = clampf(p.x, -GATE_X, GATE_X)
 					else:
 						p.z = -55.4 if f.yard else -46.6
 				else:                # 瓮城里
 					f.yard = true
 					p.x = clampf(p.x, -YARD_X + 0.4, YARD_X - 0.4)
 					if p.z < YARD_Z + 0.4:
-						if gate2_open and absf(p.x) < 3.4:
-							p.x = clampf(p.x, -3.1, 3.1)
+						if gate2_open and absf(p.x) < GATE_X + 0.3:
+							p.x = clampf(p.x, -GATE_X, GATE_X)
 							if p.z < YARD_Z - 1.4:
 								f.zone = 2
 								f.yard = false
@@ -1332,7 +1511,7 @@ func constrain(f) -> void:
 							p.z = YARD_Z + 0.4
 			else:
 				f.yard = false
-				if p.z < -44.2 and absf(p.x) > 6.0 and absf(p.x) < 11.0:      # 门阙的墩台
+				if p.z < -44.2 and absf(p.x) > GATE_X + 2.9 and absf(p.x) < GATE_X + 7.9:      # 门阙的墩台
 					p.z = -44.2
 			p.z = minf(p.z, 92.0)
 		else:
@@ -1340,8 +1519,8 @@ func constrain(f) -> void:
 			var ox := YARD_X + 1.4      # 瓮城的墙挡在门内横街当中
 			var oz := YARD_Z - 1.4
 			if absf(p.x) < ox and p.z > oz:
-				if gate2_open and absf(p.x) < 3.4:
-					p.x = clampf(p.x, -3.1, 3.1)
+				if gate2_open and absf(p.x) < GATE_X + 0.3:
+					p.x = clampf(p.x, -GATE_X, GATE_X)
 					if p.z > YARD_Z + 0.4:
 						f.zone = 0
 						f.yard = true
@@ -1349,8 +1528,8 @@ func constrain(f) -> void:
 					p.x = ox if p.x >= 0.0 else -ox
 				else:
 					p.z = oz
-			p.z = maxf(p.z, -109.5 if absf(p.x) < 14.5 else -121.0)
-			p.x = clampf(p.x, -60.0, 60.0)
+			p.z = maxf(p.z, (CITY_Z + 11.5) if absf(p.x) < 14.5 else CITY_Z)
+			p.x = clampf(p.x, -CITY_X, CITY_X)
 	f.position = p
 
 
@@ -1377,6 +1556,8 @@ func _row_at(z: float) -> int:
 
 
 func _lane(ri: int, px: float, tx: float, here := false) -> float:      # 这一排里挑哪条巷子；here = 就认离 px 最近的
+	if here and absf(px) < ave:      # 人就在中央大街上（大街宽了，不能光看离哪条巷子的中线近）
+		return 0.0
 	var best := 0.0
 	var bd := INF
 	for c in rows[ri].lanes:
@@ -1393,14 +1574,14 @@ func city_route(p: Vector3, t: Vector3) -> Vector3:
 	var ps := 1.0 if p.x >= 0.0 else -1.0
 	var ts := 1.0 if t.x >= 0.0 else -1.0
 	# 门内横街被瓮城隔成左右两半，只在瓮城背后那一条（z≈-67.6）连通
-	if sp == 1 and p.z > -66.2:
+	if sp == 1 and p.z > YARD_Z - 2.2:
 		if st == 1 and ps == ts and absf(t.x) >= YARD_X + 1.4:
 			return t
-		return Vector3(ps * maxf(absf(p.x), YARD_X + 2.4), 0, -67.6)
+		return Vector3(ps * maxf(absf(p.x), YARD_X + 2.4), 0, YARD_Z - 3.6)
 	if sp == 1 and st == 1:
-		if t.z > -66.2:
+		if t.z > YARD_Z - 2.2:
 			var tx := ts * maxf(absf(t.x), YARD_X + 2.4)
-			return Vector3(tx, 0, -67.6) if absf(p.x - tx) > 1.0 else t
+			return Vector3(tx, 0, YARD_Z - 3.6) if absf(p.x - tx) > 1.0 else t
 		return t
 	var aw := ave - 0.8
 	if (sp != 0 and sp == st) or (absf(p.x) < aw and absf(t.x) < aw):
@@ -1496,6 +1677,8 @@ func _general_weapon(gname: String) -> String:
 func _add_unit(team: int, kind: String, pos: Vector3, gname := "", war := 50, weapon := "dao", mounted := false, coat := "", face_key := ""):
 	var f = FighterScript.new()
 	world.add_child(f)
+	if naval:      # 船上没有马
+		mounted = false
 	if coat == "":
 		coat = HORSE_COATS[randi() % HORSE_COATS.size()]
 	f.face_key = face_key
@@ -1522,16 +1705,28 @@ func _spawn_all() -> void:
 		else:
 			var share := roundi(FIELD_TOTAL * wt[t] / (wt[0] + wt[1]))
 			n[t] = clampi(share, mini(troops[t], FIELD_MIN), mini(troops[t], FIELD_TOTAL - mini(troops[1 - t], FIELD_MIN)))
+		if palace:      # 殿里站不开：一次至多 PALACE_CAP 人，余下的在殿外候补
+			n[t] = mini(troops[t], PALACE_CAP)
 		pool[t] = troops[t] - n[t]
 		field_cap[t] = n[t]
 	crowded = n[0] + n[1] > 130
+	sim_lod = n[0] + n[1] > 300
 	Engine.max_physics_steps_per_frame = 2      # 卡的时候宁可慢一点，不要越补越卡
 	Engine.physics_ticks_per_second = 40 if crowded else 60
-	get_viewport().mesh_lod_threshold = 3.0 if crowded else 1.0
+	get_viewport().mesh_lod_threshold = 4.0 if crowded else 1.0
+	if crowded:      # 影子图少分两层：每个人少画一两遍
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 50.0 if crowded else 80.0      # 人多时远处的兵不投影：影子那一遍要把人再画一次
 	ridx = [] if b.type == "arena" else Game.fit_idx()
+	if ridx.size() + 1 > n[pteam]:      # 亲兵要分批上阵：等级低的先上，精锐押后
+		var keyed: Array = []
+		for qi in ridx.size():
+			keyed.append([Game.elv(Game.player.squad[ridx[qi]]), qi, ridx[qi]])
+		keyed.sort_custom(func(x, y): return x[0] < y[0] if x[0] != y[0] else x[1] < y[1])
+		ridx = keyed.map(func(x): return x[2])
 	var gen_lists: Array = [b.att_gens, b.def_gens]
 	var spread := gap if not palace else (float(hall.front) - float(hall.back)) * 0.3
-	var cols := 15 if not palace else (6 if x_lim < 12.0 else (8 if x_lim < 16.0 else 10))
+	var cols := 15 if not palace else (8 if x_lim < 17.0 else (10 if x_lim < 24.0 else 14))
 	for team in 2:
 		var back := 1.0 if team == 0 else -1.0
 		var z0 := spread * back
@@ -1601,12 +1796,12 @@ func _spawn_all() -> void:
 				# 每个亲兵按自己的等级得到加成与专长
 				u.roster_i = ridx[i]
 				squad_res[ridx[i]] = {"i": ridx[i], "alive": true, "kills": 0}
-				u.apply_troop(str(roster[i].k), Game.level_of(int(roster[i].xp)))
+				u.apply_troop(str(roster[i].k), Game.elv(roster[i]), Game.route_key(Game.ecul(roster[i]), str(roster[i].k), Game.ebr(roster[i])), Game.ecul(roster[i]))
 			elif soldier_kind == "soldier" and vet_lv > 0.0:
 				# 不是亲兵的士兵：按所在军队的训练度定等级，同样有加成、专长和外观
 				var slv := clampi(int(vet_lv) + (1 if randf() < vet_lv - int(vet_lv) else 0), 0, 5)
 				if slv > 0:
-					u.apply_troop(_troop_key(u), slv)
+					u.apply_troop(_troop_key(u), slv, Game.route_key(team_cul[team], _troop_key(u), team_branch[team]), team_cul[team])
 			if palace and team == 1:      # 宫中禁卫是百里挑一的精锐
 				u.max_hp *= 1.4
 				u.hp = u.max_hp
@@ -1630,7 +1825,7 @@ func _reinforce() -> void:
 			var zone := 0
 			if siege and team == 1:      # 守军的后援从城里出来
 				# 落在十字街上（两侧街坊是实心的，落进去就出不来了）
-				pos = Vector3(randf_range(-12.0, 12.0), 0, -103.5 + randf_range(-1.8, 1.8))      # 府前广场
+				pos = Vector3(randf_range(-12.0, 12.0), 0, CITY_Z + 17.5 + randf_range(-1.8, 1.8))      # 府前广场
 				zone = 2
 			elif palace:
 				pos = Vector3(randf_range(-x_lim + 2.0, x_lim - 2.0), 0, (float(hall.front) - 2.0) if team == 0 else (float(hall.back) + 2.0))
@@ -1657,12 +1852,12 @@ func _reinforce() -> void:
 				u.in_squad = true
 				u.roster_i = ri
 				squad_res[ri] = {"i": ri, "alive": true, "kills": 0}
-				u.apply_troop(str(roster[ri].k), Game.level_of(int(roster[ri].xp)))
+				u.apply_troop(str(roster[ri].k), Game.elv(roster[ri]), Game.route_key(Game.ecul(roster[ri]), str(roster[ri].k), Game.ebr(roster[ri])), Game.ecul(roster[ri]))
 			elif kind == "soldier":
 				var vet_lv := float(b.get("att_vet" if team == 0 else "def_vet", 0.0))
 				var slv := clampi(int(vet_lv) + (1 if randf() < vet_lv - int(vet_lv) else 0), 0, 5)
 				if slv > 0:
-					u.apply_troop(_troop_key(u), slv)
+					u.apply_troop(_troop_key(u), slv, Game.route_key(team_cul[team], _troop_key(u), team_branch[team]), team_cul[team])
 		if k > 0 and team == pteam:
 			_feed(Lang.t("援兵上来了　（后队还有 %d 人）") % pool[team], Color("#b8d8ff"))
 
@@ -1690,6 +1885,49 @@ func nearest_enemy(f):
 			best_d = d
 			best = e
 	return best
+
+
+# 弓手 f 朝 e 放箭，箭路上有没有东西挡着（城墙、瓮城、院落、树干）；按箭的抛物线取点
+func shot_blocked(f, e) -> bool:
+	var p0: Vector3 = f.position + Vector3(0, 1.95 if f.mounted else 1.45, 0)
+	var p1: Vector3 = e.position + Vector3(0, 1.15, 0)
+	var d := p0.distance_to(p1)
+	if d < 2.0:
+		return false
+	var hi := p0.y > WALL_Y - 1.0
+	var tt := d / FighterScript.ARROW_SPEED
+	var rise := FighterScript.ARROW_G * tt * tt / 8.0
+	var n := ceili(d / (1.0 if siege else 3.0))
+	var prev := p0
+	var has_trees := not trees.is_empty()
+	for i in range(1, n + 1):
+		var k := float(i) / n
+		var p := p0.lerp(p1, k)
+		p.y += 4.0 * rise * k * (1.0 - k)
+		if siege and i < n and solid_at(p, hi):
+			return true
+		if has_trees and tree_hit(prev, p, 0.55):      # 箭有偏差，树干旁边留出半步
+			return true
+		prev = p
+	return false
+
+
+# 射程里另找一个箭路通畅的敌人（由近到远看五个）；没有就返回 null
+func clear_target(f, srange: float):
+	var cand: Array = []
+	for e in units[1 - f.team]:
+		if e.dead or not e.visible:
+			continue
+		if siege and e.zone != f.zone and absi(e.zone - f.zone) != 1:
+			continue
+		var d: float = f.position.distance_to(e.position)
+		if d <= srange:
+			cand.append([d, e])
+	cand.sort_custom(func(a, b): return a[0] < b[0])
+	for i in mini(5, cand.size()):
+		if cand[i][1] != f.target and not shot_blocked(f, cand[i][1]):
+			return cand[i][1]
+	return null
 
 
 # 玩家放箭时的辅助瞄准：镜头正前方小夹角内最近的敌人
@@ -1791,7 +2029,7 @@ func _feed(txt: String, col: Color) -> void:
 func solid_at(p: Vector3, from_wall := false) -> bool:
 	var ax := absf(p.x)
 	if p.z < -55.0:
-		if p.y < 4.4 and p.z < -70.0:
+		if p.y < 4.4 and p.z < YARD_Z - 6.0:
 			for row in rows:
 				if p.z < row.z0 and p.z > row.z1:
 					for cell in row.cells:
@@ -1801,11 +2039,64 @@ func solid_at(p: Vector3, from_wall := false) -> bool:
 		if p.y < 8.0 and p.z > YARD_Z - 1.4:
 			if ax > YARD_X and ax < YARD_X + 1.4:
 				return true      # 瓮城侧墙
-			if p.z < YARD_Z and ax < YARD_X + 1.4 and not (gate2_open and ax < 3.5 and p.y < 5.6):
+			if p.z < YARD_Z and ax < YARD_X + 1.4 and not (gate2_open and ax < GATE_X + 0.4 and p.y < 5.6):
 				return true      # 瓮城后墙与内门
 		return false
 	if not from_wall and p.z < -48.0 and p.z > -54.0 and p.y < WALL_Y - 0.4:
-		return not (gate_open and ax < 3.6 and p.y < 6.0)      # 城墙；门破了门洞是通的
+		return not (gate_open and ax < GATE_X + 0.5 and p.y < 6.0)      # 城墙；门破了门洞是通的
+	return false
+
+
+# 人撞上树干：推回树干外沿（斜着撞上去自然就顺着绕开；正对着撞就往一侧让半步）
+func tree_push(p: Vector3, rad: float, side: float) -> Vector3:
+	var gx := floori(p.x / 8.0)
+	var gz := floori(p.z / 8.0)
+	for ox in [-1, 0, 1]:
+		for oz in [-1, 0, 1]:
+			var cell = tree_grid.get(Vector2i(gx + ox, gz + oz), null)
+			if cell == null:
+				continue
+			for ti in cell:
+				var tr: Array = trees[ti]
+				var dx: float = p.x - tr[0]
+				var dz: float = p.z - tr[1]
+				var r: float = 0.3 * tr[2] + rad
+				var d2 := dx * dx + dz * dz
+				if d2 >= r * r:
+					continue
+				var d := sqrt(d2)
+				if d < 0.01:
+					dx = 1.0
+					dz = 0.0
+					d = 1.0
+				dx /= d
+				dz /= d
+				p.x = tr[0] + dx * r - dz * 0.03 * side
+				p.z = tr[1] + dz * r + dx * 0.03 * side
+	return p
+
+
+# 这一小段箭路上有没有树干挡着（树冠不挡箭）
+func tree_hit(p0: Vector3, p1: Vector3, pad := 0.0) -> bool:
+	var gx := floori(p1.x / 8.0)
+	var gz := floori(p1.z / 8.0)
+	var a2 := Vector2(p0.x, p0.z)
+	var b2 := Vector2(p1.x, p1.z)
+	var seg := a2.distance_to(b2)
+	for ox in [-1, 0, 1]:
+		for oz in [-1, 0, 1]:
+			var cell = tree_grid.get(Vector2i(gx + ox, gz + oz), null)
+			if cell == null:
+				continue
+			for ti in cell:
+				var tr: Array = trees[ti]
+				var sc: float = tr[2]
+				var q := Geometry2D.get_closest_point_to_segment(Vector2(tr[0], tr[1]), a2, b2)
+				if q.distance_to(Vector2(tr[0], tr[1])) > 0.3 * sc + pad:
+					continue
+				var h: float = lerpf(p0.y, p1.y, (a2.distance_to(q) / seg) if seg > 0.001 else 0.0) - float(tr[4])
+				if h >= 0.0 and h < 2.4 * sc:
+					return true
 	return false
 
 
@@ -1825,12 +2116,19 @@ func spawn_arrow(origin: Vector3, vel: Vector3, dmg: float, team: int, from, brk
 	tip.position.z = -0.48
 	n.add_child(tip)
 	n.look_at(origin + vel)
-	arrows.append({"n": n, "v": vel, "dmg": dmg, "team": team, "from": from, "brk": brk, "life": 3.0, "stuck": false, "hi": origin.y > WALL_Y - 1.0})
+	shots += 1
+	var want := 0.0      # 这一箭本来要飞多远（到目标的距离）
+	if from != null and is_instance_valid(from) and from.target != null and is_instance_valid(from.target):
+		want = origin.distance_to(from.target.position)
+	arrows.append({"o": origin, "want": want, "n": n, "v": vel, "dmg": dmg, "team": team, "from": from, "brk": brk, "life": 3.0, "stuck": false, "hi": origin.y > WALL_Y - 1.0})
 
 
 func _physics_process(delta: float) -> void:
 	if get_tree().paused:
 		return
+	cam_pos = cam.global_position
+	cam_fwd = -cam.global_transform.basis.z
+	_grid_build()
 	for a in arrows.duplicate():
 		var n: Node3D = a.n
 		a.life -= delta
@@ -1844,19 +2142,30 @@ func _physics_process(delta: float) -> void:
 		var p0: Vector3 = n.position
 		var p1: Vector3 = p0 + a.v * delta
 		var hit = null
-		for e in units[1 - int(a.team)]:
-			if e.dead:
-				continue
-			var c: Vector3 = e.position + Vector3(0, 1.0, 0)
-			var q := Geometry3D.get_closest_point_to_segment(c, p0, p1)
-			var dv := q - c
-			if absf(dv.y) < 1.0 and Vector2(dv.x, dv.z).length() < 0.5:
-				hit = e
-				break
-		if hit == null and siege and solid_at(p1, bool(a.hi)):      # 钉在墙上、屋上
+		# 只看箭身边那几格里的人，不必把对面全军挨个量一遍（箭多人多时这是笔大开销）
+		var at: int = a.team
+		var gx := int(floor((p0.x + p1.x) * 0.5 / GRID))
+		var gz := int(floor((p0.z + p1.z) * 0.5 / GRID))
+		for ix in range(gx - 1, gx + 2):
+			for iz in range(gz - 1, gz + 2):
+				var cell = grid_all.get(ix * 4096 + iz)
+				if cell == null or hit != null:
+					continue
+				for e in cell:
+					if e.team == at or e.dead:
+						continue
+					var c: Vector3 = e.position + Vector3(0, 1.0, 0)
+					var q := Geometry3D.get_closest_point_to_segment(c, p0, p1)
+					var dv := q - c
+					if absf(dv.y) < 1.0 and Vector2(dv.x, dv.z).length() < 0.5:
+						hit = e
+						break
+		if hit == null and ((siege and solid_at(p1, bool(a.hi))) or (not trees.is_empty() and tree_hit(p0, p1))):      # 钉在墙上、屋上、树上
 			n.position = p0
 			a.stuck = true
 			a.life = 6.0
+			if p0.distance_to(a.o) < float(a.want) - 1.5:      # 还没飞到目标就被挡下
+				shots_wasted += 1
 			continue
 		if hit != null:
 			var shooter = a.from if is_instance_valid(a.from) else null
@@ -1871,6 +2180,99 @@ func _physics_process(delta: float) -> void:
 		else:
 			n.position = p1
 			n.look_at(p1 + a.v)
+
+
+# ───────────── 人挤人：分格子找近邻，代替兵与兵之间的物理碰撞 ─────────────
+const GRID := 1.6
+var grid := {}
+var grid_all := {}      # 所有活人（连同正在爬梯、跃起的），给箭找靶子用
+
+
+func _grid_build() -> void:
+	grid.clear()
+	grid_all.clear()
+	for t in 2:
+		for u in units[t]:
+			if u.dead:
+				continue
+			var k := int(floor(u.position.x / GRID)) * 4096 + int(floor(u.position.z / GRID))
+			if grid_all.has(k):
+				grid_all[k].append(u)
+			else:
+				grid_all[k] = [u]
+			if u.link_t >= 0.0 or u.jump_y > 0.3:
+				continue
+			if grid.has(k):
+				grid[k].append(u)
+			else:
+				grid[k] = [u]
+
+
+# 别人是挡路的障碍：朝他去的那部分速度抹掉（顺着边滑过去），已经叠在一起的再推开
+func crowd_block(f, v: Vector3, delta: float) -> Vector3:
+	var px: float = f.position.x
+	var pz: float = f.position.z
+	var py: float = f.position.y
+	var fr: float = f.rad
+	var f_team: int = f.team
+	var cx := int(floor(px / GRID))
+	var cz := int(floor(pz / GRID))
+	var vx := v.x
+	var vz := v.z
+	var ox := 0.0
+	var oz := 0.0
+	var f_bow: bool = f.is_ranged()
+	var f_go: bool = not f_bow and v.length_squared() > 1.0      # 正在赶路的近战兵
+	for ix in range(cx - 1, cx + 2):
+		for iz in range(cz - 1, cz + 2):
+			var cell = grid.get(ix * 4096 + iz)
+			if cell == null:
+				continue
+			for e in cell:
+				var ep: Vector3 = e.position
+				var dx := ep.x - px
+				var dz := ep.z - pz
+				var d2 := dx * dx + dz * dz
+				if d2 >= 1.09 or e == f:      # 两个骑兵挨着也不过 1.04 米：先按最大的半径粗筛，多数人到这儿就过了
+					continue
+				var r: float = fr + e.rad
+				if d2 >= (r + 0.04) * (r + 0.04) or absf(ep.y - py) > 1.6 or e.dead:
+					continue
+				# 自家弓手不挡近战兵的路：赶路的径直穿过那一排，弓手往旁边让一步
+				if e.team == f_team:
+					if f_go and e.is_ranged():
+						continue
+					if f_bow and not e.is_ranged() and e.velocity.length_squared() > 1.0:
+						var ev: Vector3 = e.velocity
+						var el := sqrt(ev.x * ev.x + ev.z * ev.z)
+						var side := 1.0 if (-dx * -ev.z + -dz * ev.x) >= 0.0 else -1.0      # 我在他行进方向的哪一侧，就往哪一侧让
+						var pen2 := r - sqrt(d2)
+						if pen2 > 0.0:
+							ox += -ev.z / el * side * pen2
+							oz += ev.x / el * side * pen2
+						continue
+				var d := sqrt(d2)
+				if d < 0.001:      # 正好叠在一处：各往一边挪
+					dx = 1.0 if f.get_instance_id() > e.get_instance_id() else -1.0
+					dz = 0.0
+					d = 1.0
+					d2 = 0.0
+				else:
+					dx /= d
+					dz /= d
+				var vn := vx * dx + vz * dz
+				if vn > 0.0:
+					vx -= dx * vn
+					vz -= dz * vn
+				var pen := r - (0.0 if d2 == 0.0 else d)
+				if pen > 0.0:
+					ox -= dx * pen
+					oz -= dz * pen
+	if ox != 0.0 or oz != 0.0:
+		var k := minf(0.5 / delta, 3.0 / maxf(0.001, sqrt(ox * ox + oz * oz)))      # 每帧挪开一半，最快 3 米/秒
+		vx += ox * k
+		vz += oz * k
+	return Vector3(vx, 0.0, vz)
 
 
 func soldiers_alive(team: int) -> int:
@@ -2088,6 +2490,10 @@ func _process(delta: float) -> void:
 	if not over and clock - last_hit_t > 45.0:
 		_finish_numeric()      # 两军久不接战：按余部实力了结
 	var js: Vector2 = Game.joy_stick(1)
+	if not over:      # 没有鼠标：方向键转视角（也用来定出招方向）
+		js += Vector2(float(Input.is_physical_key_pressed(KEY_RIGHT)) - float(Input.is_physical_key_pressed(KEY_LEFT)),
+			float(Input.is_physical_key_pressed(KEY_DOWN)) - float(Input.is_physical_key_pressed(KEY_UP)))
+		js = js.limit_length(1.0)
 	look_acc = look_acc * exp(-delta * 7.0) + js * delta * 420.0
 	_update_arrow()
 	if spectating and not over:
@@ -2326,7 +2732,7 @@ func _toggle_pause() -> void:
 	else:
 		get_tree().paused = true
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		var help := Lang.t("手柄（Joy-Con）：左摇杆 移动　右摇杆 视角　ZR/R 攻击　ZL/L 格挡\nX 换兵器　− 上马/下马　按下左摇杆 疾跑　十字键 号令（上 冲锋　下 跟随/坚守　左右 换兵种）　＋ 暂停\n键鼠：WASD 移动　鼠标 视角　左键 攻击　右键 格挡\nQ 换兵器　R 上马/下马　Shift 疾跑　滚轮 远近　1/2/3 冲锋/跟随/坚守　4/5/6/7 全体/步卒/弓手/骑兵\n\n出招：按住攻击键 = 举起兵器蓄势，松开 = 劈出；蓄得久些力道更大\n四个方向：按下攻击键的一瞬，视角往哪边带，兵器就从哪边来——右 = 右斩　左 = 左斩　上 = 当头劈下　下 = 突刺\n（准星旁的小箭头就是下一击的方向；视角不动时看脚下推着的方向）\n一击只中一人。迎着对手冲上去的一击更重（速度加成），打在头上更重\n蓄势时按格挡 = 收招（虚晃一下）\n格挡：有盾举盾，没盾用兵器招架；对手兵器落下前一瞬才举挡 = 完美招架，对手被震开\n弓：准星所指即箭的去向，按住拉满再放\n骑马：带着速度能把步卒撞开；马也会挨打，马倒了人就落地；别往端平的长枪上撞\n你倒下后战斗不会停：部下接着打，Tab / ＋ 可交给余部了结\n攻城：走到云梯脚下朝城墙走 = 登城；城头内侧有马道下到城里；城门可以砍破\n\n已连接手柄：") + Game.joy_names() + Lang.t("\n\n跳：空格 / 手柄 B。跃起时不会被人挡住，能从人堆里跳出去；骑着马也能跳") + Lang.t("\n骑马：W 催马、S 收缰（停住后再按是倒退），A / D 拨转马头；马起步、收住都要时间，跑得越快弯越大。兵器朝视角所指的方向挥")
+		var help := Lang.t("手柄（Joy-Con）：左摇杆 移动　右摇杆 视角　ZR/R 攻击　ZL/L 格挡\nX 换兵器　− 上马/下马　按下左摇杆 疾跑　十字键 号令（上 冲锋　下 跟随/坚守　左右 换兵种）　＋ 暂停\n键鼠：WASD 移动　鼠标 视角　左键 攻击　右键 格挡\nQ 换兵器　R 上马/下马　Shift 疾跑　滚轮 远近　1/2/3 冲锋/跟随/坚守　4/5/6/7 全体/步卒/弓手/骑兵\n\n出招：按住攻击键 = 举起兵器蓄势，松开 = 劈出；蓄得久些力道更大\n四个方向：按下攻击键的一瞬，视角往哪边带，兵器就从哪边来——右 = 右斩　左 = 左斩　上 = 当头劈下　下 = 突刺\n（准星旁的小箭头就是下一击的方向；视角不动时看脚下推着的方向）\n一击只中一人。迎着对手冲上去的一击更重（速度加成），打在头上更重\n蓄势时按格挡 = 收招（虚晃一下）\n格挡：有盾举盾，没盾用兵器招架；对手兵器落下前一瞬才举挡 = 完美招架，对手被震开\n弓：准星所指即箭的去向，按住拉满再放\n骑马：带着速度能把步卒撞开；马也会挨打，马倒了人就落地；别往端平的长枪上撞\n你倒下后战斗不会停：部下接着打，Tab / ＋ 可交给余部了结\n攻城：走到云梯脚下朝城墙走 = 登城；城头内侧有马道下到城里；城门可以砍破\n\n已连接手柄：") + Game.joy_names() + Lang.t("\n\n跳：空格 / 手柄 B。跃起时不会被人挡住，能从人堆里跳出去；骑着马也能跳") + Lang.t("\n没有鼠标也能打：J 攻击（按住蓄势、松开出手）　K 格挡　方向键 转视角——出手前按一下方向键就是定出招方向") + Lang.t("\n骑马：W 催马、S 收缰（停住后再按是倒退），A / D 拨转马头；马起步、收住都要时间，跑得越快弯越大。兵器朝视角所指的方向挥")
 		pause_panel = _panel(Lang.t("暂　停"), Color.WHITE, help, [[Lang.t("继续"), _toggle_pause], [Lang.t("鸣金收兵") if b.leads else Lang.t("退出战阵"), _retreat], [Lang.t("回到主界面　（放弃此战）"), _quit_to_menu]])
 
 
@@ -2403,7 +2809,7 @@ func _build_hud() -> void:
 	hp_lbl = _lbl(Vector2(60, 806), Vector2(420, 30), 20)
 	order_lbl = _lbl(Vector2(60, 772), Vector2(700, 30), 18)
 	var hint := _lbl(Vector2(640, 838), Vector2(920, 30), 16, HORIZONTAL_ALIGNMENT_RIGHT)
-	hint.text = Lang.fix(Lang.t("左键 按住蓄势·松开出手（出手前带一下鼠标定方向）　右键 格挡　Q 换兵器　R 上下马　Esc 暂停/说明").replace("R ", Lang.t("空格 跳　") + "R "))
+	hint.text = Lang.fix(Lang.t("左键 按住蓄势·松开出手（出手前带一下鼠标定方向）　右键 格挡　Q 换兵器　R 上下马　Esc 暂停/说明").replace("R ", Lang.t("空格 跳　") + "R ") + Lang.t("\n无鼠标：J 攻击　K 格挡　方向键 视角"))
 	if not Input.get_connected_joypads().is_empty():
 		hint.text = Lang.fix(Lang.t("ZR 按住蓄势·松开出手（右摇杆定方向）　ZL 格挡　X 换兵器　− 上下马　＋ 暂停/说明").replace("X ", Lang.t("B 跳　") + "X "))
 	weapon_lbl = _lbl(Vector2(500, 838), Vector2(300, 30), 20)
@@ -2426,11 +2832,12 @@ func _build_hud() -> void:
 	cross.visible = false
 	obj_lbl = _lbl(Vector2(300, 74), Vector2(1000, 30), 18, HORIZONTAL_ALIGNMENT_CENTER)
 	obj_lbl.add_theme_color_override("font_color", Color("#ffe9b0"))
-	var kind := (Lang.t("攻城") if pteam == 0 else Lang.t("守城")) if siege else (Lang.t("剿匪") if b.type == "bandit" else Lang.t("野战"))
+	var kind := (Lang.t("攻城") if pteam == 0 else Lang.t("守城")) if siege else (Lang.t("水战") if naval else (Lang.t("剿匪") if b.type == "bandit" else Lang.t("野战")))
+	var tname: String = {"mountain": "山地", "hill": "丘陵", "forest": "密林", "coast": "水滨"}.get(terrain, "")
 	if palace:
 		_msg(Lang.t("%s · %s之战") % [b.to, hall.name])
 	else:
-		_msg("%s · %s　%s" % [b.to, kind, bio.name])
+		_msg("%s · %s　%s" % [b.to, kind, (Lang.t("水上") if naval else (str(bio.name) + ((" · " + Lang.t(tname)) if tname != "" else "")))])
 	if last_stand:
 		msg_lbl.text += Lang.fix(Lang.t("\n%s已无路可退——背水一战！") % names[1])
 		msg_t = 5.0

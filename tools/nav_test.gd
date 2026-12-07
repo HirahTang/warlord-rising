@@ -61,7 +61,7 @@ func _process(d: float) -> bool:
 			G.act_skill("path")
 		check(absf(W.player_speed(false) / v0 - 1.15) < 0.01, "行军技能 5 级：快一成五")
 		G.player.skills.erase("path")
-		check(W.terrain_mult(Vector2(104.0, 31.5)) <= 1.0 and W.terrain_mult(Vector2(125.0, 30.0)) == 0.6, "水路慢四成，山地林地也慢")
+		check(W.terrain_mult(Vector2(104.0, 31.5)) <= 1.0 and W.terrain_mult(Vector2(125.0, 30.0)) == 0.75, "水路慢两成半，山地林地也慢")
 		var pa: Dictionary = W.add("patrol", "袁绍", "颜良", W.player_pos() + Vector2(1.5, 1.0), 30, {"home": "南皮", "gens": ["颜良"], "vet": 1.0})
 		var pb: Dictionary = W.add("army", "袁绍", "", W.player_pos() + Vector2(1.5, 1.0), 400, {"home": "南皮", "gens": ["颜良"], "vet": 1.0, "b": {"to": "陈留"}})
 		check(W.party_speed(pa, false) > W.party_speed(pb, false) * 1.3, "别家的队伍也一样：三十人的巡队 %s，四百人的大军 %s" % [W.speed_text(W.party_speed(pa, false)), W.speed_text(W.party_speed(pb, false))])

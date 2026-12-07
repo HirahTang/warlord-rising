@@ -86,7 +86,7 @@ func _process(d: float) -> bool:
 		t = 0.0
 	elif stage == 3 and t > 14.0:
 		root.get_texture().get_image().save_png("user://fight_b.png")
-		check(node.player.dead or (node.player.jump_y <= 0.0 and node.player.collision_layer == 1), "跳起后落回地面，重新挡得住人（高度 %.2f）" % node.player.jump_y)
+		check(node.player.dead or (node.player.jump_y <= 0.0 and node.player.collision_layer == 4), "跳起后落回地面，重新挡得住人（高度 %.2f）" % node.player.jump_y)
 		check(cav0 > 0, "开战时有 %d 骑；打了一阵还骑着马的 %d 骑" % [cav0, _mounted()])
 		# 主角倒下：战斗继续，镜头跟着部下
 		var pl = node.player

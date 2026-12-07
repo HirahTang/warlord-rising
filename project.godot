@@ -25,4 +25,6 @@ window/stretch/aspect="keep"
 
 [rendering]
 
+limits/global_shader_variables/buffer_size=262144
+
 anti_aliasing/quality/msaa_3d=2

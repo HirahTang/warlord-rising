@@ -145,8 +145,9 @@ static func ball(r: float) -> Mesh:
 		var m := SphereMesh.new()
 		m.radius = r
 		m.height = r * 2
-		m.radial_segments = 24
-		m.rings = 12
+		# 球越小分得越粗：钉、扣、珠子这类看不出棱角，省下的面数很可观（一个兵身上有六七个球）
+		m.radial_segments = 8 if r < 0.04 else (12 if r < 0.1 else (18 if r < 0.25 else 24))
+		m.rings = m.radial_segments / 2
 		_meshes[k] = m
 	return _meshes[k]
 
@@ -181,6 +182,17 @@ func part(parent: Node3D, mesh: Mesh, m: Material, pos: Vector3, rot := Vector3.
 	mi.position = pos
 	mi.rotation = rot
 	mi.scale = scl
+	# 小零件：不投影；离镜头远了就不画（看不出来，省下大半绘制调用）
+	var ext := (mesh.get_aabb().size * scl.abs()).length()
+	if ext < 0.3:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = 32.0
+		mi.visibility_range_end_margin = 3.0
+	elif ext < 0.6:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = 70.0
+		mi.visibility_range_end_margin = 5.0
+	mi.set_meta("p", true)      # part() 造的零件，可以并进合并网格
 	parent.add_child(mi)
 	return mi
 
@@ -415,6 +427,7 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 	color = p_color
 	kind = p_kind
 	mounted = p_mounted
+	_building = true
 	var lk := p_look.split(":")
 	look = look_for(lk[0], lk[1]) if lk.size() >= 2 else look_for("han", "sanguo")
 	var elite := kind == "general" or kind == "player"
@@ -599,6 +612,8 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 	if mounted:
 		_build_horse(horse_col)
 		rig.position.y = RIDE_Y
+	_building = false
+	bake()
 	ap.play("Sitting_Idle" if mounted else "Idle")
 	cur_clip = "Sitting_Idle" if mounted else "Idle"
 	ap.advance(randf() * 2.0)
@@ -781,6 +796,7 @@ func build_horse_only(team_col: Color, col: Color) -> void:
 	color = team_col
 	dead = true      # 没有骑手，不必做人的动作
 	_build_horse(col)
+	bake()
 
 
 # 兵种等级的外观：盔缨由白到红到金，高级的加护肩、披风和金盔箍
@@ -804,6 +820,7 @@ func set_rank(lv: int) -> void:
 			added.append(part(chest, ball(0.14), gold, Vector3(sx * 0.29, 0.52, 0), Vector3.ZERO, Vector3(1.05, 0.5, 1.15)))
 	for mi in added:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bake()
 
 
 # 把一块棱角分明的低模磨圆：位置相同的顶点合用一条法线（各面法线按面积加权平均）
@@ -961,6 +978,8 @@ func set_weapon(w: String) -> void:
 	wclass = "bow" if w == "bow" else ("2h" if two_handed else "1h")
 	unarmed = w == "none"
 	cur = GUARD[wclass].duplicate()
+	if not _building:
+		bake()
 
 
 # ───────────── 动作 ─────────────
@@ -1171,3 +1190,131 @@ func flash() -> void:
 	flash_v = 1.0
 	if body_mi != null:
 		body_mi.set_instance_shader_parameter("flash", 1.0)
+
+
+# 影子分级：0 全投；1 只投身体、头和马（盔甲兵器的影子远了看不出）；2 不投。影子那一遍要把人再画一次，人多时是渲染的大头。
+var shadow_lv := 0
+func set_shadow_lod(lv: int) -> void:
+	shadow_lv = lv
+	for mi in find_children("*", "MeshInstance3D", true, false):
+		if not mi.has_meta("sh"):
+			mi.set_meta("sh", mi.cast_shadow)
+		var base: int = mi.get_meta("sh")
+		if base == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+			continue
+		var on := lv == 0 or (lv == 1 and (mi == face_mi or mi.get_parent() is Skeleton3D))
+		mi.cast_shadow = (base if on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF) as GeometryInstance3D.ShadowCastingSetting
+
+
+# ───────────── 合并零件 ─────────────
+# 一个兵身上有二三十个小零件，各是一个网格节点：人一动，每个都要更新位置、各自做一次视野裁剪。
+# 挂在同一处、同样远近消失、同样投不投影的零件并成一个网格（同材质的并成一个面组），节点少一大半，外观不变。
+# 合并好的网格按「零件清单」缓存，同样装束的兵共用一份。
+static var _baked := {}
+var _building := false
+
+func bake() -> void:
+	_bake_node(self)
+
+
+func _bake_node(n: Node) -> void:
+	var groups := {}
+	for c in n.get_children():
+		if c is MeshInstance3D:
+			if c.has_meta("p") and c != cape_mi and c.visible and c.get_child_count() == 0 and not c.is_queued_for_deletion() \
+					and c.mesh != null and c.material_override != null:
+				var sh: int = c.get_meta("sh") if c.has_meta("sh") else c.cast_shadow
+				var gk := "%d_%d_%d" % [int(c.visibility_range_end), sh, 1 if c.has_meta("quiver") else 0]
+				if not groups.has(gk):
+					groups[gk] = []
+				groups[gk].append(c)
+		else:
+			_bake_node(c)
+	for gk in groups:
+		var list: Array = groups[gk]
+		if list.size() < 2:
+			continue
+		var key: String = gk
+		for c in list:
+			key += "|%d,%d,%s" % [c.mesh.get_instance_id(), c.material_override.get_instance_id(), str(c.transform)]
+		if not _baked.has(key):
+			_baked[key] = _merge(list)
+		var mesh: ArrayMesh = _baked[key]
+		if mesh == null:      # 有并不了的零件：这一组原样留着
+			continue
+		var first: MeshInstance3D = list[0]
+		var sh0: int = first.get_meta("sh") if first.has_meta("sh") else first.cast_shadow
+		var mi := MeshInstance3D.new()
+		mi.mesh = mesh
+		mi.visibility_range_end = first.visibility_range_end
+		mi.visibility_range_end_margin = first.visibility_range_end_margin
+		mi.set_meta("sh", sh0)
+		mi.cast_shadow = (sh0 if shadow_lv == 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF) as GeometryInstance3D.ShadowCastingSetting
+		if first.has_meta("quiver"):
+			mi.set_meta("quiver", true)
+		for c in list:
+			n.remove_child(c)
+			c.free()
+		n.add_child(mi)
+
+
+static func _merge(list: Array) -> ArrayMesh:
+	var by_mat := {}      # 材质 → [顶点, 法线, 索引]
+	var order: Array = []
+	for c in list:
+		var m: Mesh = c.mesh
+		var arr: Array
+		if m is PrimitiveMesh:
+			arr = m.get_mesh_arrays()
+		elif m is ArrayMesh and m.get_surface_count() == 1:
+			arr = m.surface_get_arrays(0)
+		else:
+			return null
+		if arr.is_empty() or arr[Mesh.ARRAY_VERTEX] == null or arr[Mesh.ARRAY_NORMAL] == null:
+			return null
+		var xf: Transform3D = c.transform
+		var det := xf.basis.determinant()
+		if absf(det) < 1e-9:
+			return null
+		var nb := xf.basis.inverse().transposed()      # 法线要用逆转置，压扁拉长的零件明暗才对
+		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var ns: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+		var mt: Material = c.material_override
+		if not by_mat.has(mt):
+			by_mat[mt] = [PackedVector3Array(), PackedVector3Array(), PackedInt32Array()]
+			order.append(mt)
+		var dst: Array = by_mat[mt]
+		var ov: PackedVector3Array = dst[0]
+		var on: PackedVector3Array = dst[1]
+		var oi: PackedInt32Array = dst[2]
+		var base := ov.size()
+		for i in vs.size():
+			ov.append(xf * vs[i])
+			on.append((nb * ns[i]).normalized())
+		var cnt := idx.size() if not idx.is_empty() else vs.size()
+		for t in range(0, cnt - 2, 3):
+			var a := base + (idx[t] if not idx.is_empty() else t)
+			var b := base + (idx[t + 1] if not idx.is_empty() else t + 1)
+			var d := base + (idx[t + 2] if not idx.is_empty() else t + 2)
+			oi.append(a)
+			if det < 0.0:      # 镜像过的零件：三角形的绕向要反过来
+				oi.append(d)
+				oi.append(b)
+			else:
+				oi.append(b)
+				oi.append(d)
+		dst[0] = ov
+		dst[1] = on
+		dst[2] = oi
+	var out := ArrayMesh.new()
+	for mt in order:
+		var a2: Array = []
+		a2.resize(Mesh.ARRAY_MAX)
+		a2[Mesh.ARRAY_VERTEX] = by_mat[mt][0]
+		a2[Mesh.ARRAY_NORMAL] = by_mat[mt][1]
+		a2[Mesh.ARRAY_INDEX] = by_mat[mt][2]
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a2)
+		out.surface_set_material(out.get_surface_count() - 1, mt)
+	return out
+

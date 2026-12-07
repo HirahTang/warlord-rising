@@ -45,6 +45,22 @@ func _process(d: float) -> bool:
 		t = 0.0
 	elif stage == 4 and t > 0.6:
 		root.get_texture().get_image().save_png("user://win_trade.png")
+		# 「买满」：驮得下就买到驮满，钱不够就把钱花光
+		for case in [[100000, "驮满"], [0, "花光"]]:
+			if int(case[0]) > 0:
+				G.player.gold = int(case[0])
+			else:
+				G.player.goods = {}
+				G.player.gold = G.price("grain") * 3 + 1
+			node.inv_win.refresh()
+			var g0: int = G.player.gold
+			for tl in node.inv_win.tiles:
+				if tl.key == "t:grain:9999":
+					tl.pressed.emit()
+					break
+			print("买满（%s）：驮货 %d / %d，花了 %d，还剩 %d，粮价 %d" % [case[1], G.cargo_used(), G.cargo_cap(), g0 - int(G.player.gold), int(G.player.gold), G.price("grain")])
+		G.player.gold = 800
+		G.player.goods = {"silk": 4, "grain": 6}
 		# 拖拽的规则：行囊 → 兵器栏第 4 格；身上 → 行囊；铺子 → 行囊
 		var w = node.inv_win
 		w.tab = "inv"

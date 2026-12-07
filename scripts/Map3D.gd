@@ -49,11 +49,36 @@ var kai: SystemFont
 var clock := 0.0
 var dragging := false
 var drag_moved := 0.0
+var tip: PanelContainer = null      # 光标停在城、村上时的小牌子
+var tip_sw: ColorRect
+var tip_lb: Label
+var tip_key := ""
+var block_tip := false      # 有窗口盖着地图时不弹牌子（由主界面设）
 var tree_cone: Mesh
 var tree_ball: Mesh
 var tree_mat: StandardMaterial3D
 var terr_mat: StandardMaterial3D
 var _mats := {}
+const B_STEP := 0.2         # 划地盘用的格子（度）
+const B_REACH := 4.0        # 一座城管得到多远（度）；再远就是无主之地
+var border_node: MeshInstance3D = null
+var border_mat: ShaderMaterial
+var border_sig := ""
+var bgrid: PackedInt32Array      # 每格归哪座城（-1 无主，-2 水面）
+var bnames: Array = []
+var bgrid_for := ""
+var bx0 := 0.0
+var by0 := 0.0
+var bw := 0
+var bh := 0
+var border_segs := 0        # 画了多少段（测试用）
+const FILL_NEAR := 38.0     # 镜头比这近：版图不上色
+const FILL_FAR := 75.0      # 比这远：颜色最浓
+var fill_node: MeshInstance3D = null
+var fill_mat: ShaderMaterial
+var fill_cells := PackedInt32Array()      # 有主的陆地格子
+var fill_verts := PackedVector3Array()
+var fill_idx := PackedInt32Array()
 
 
 func _ready() -> void:
@@ -272,6 +297,12 @@ func _update_cam() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	cam.h_offset = dist * tan(deg_to_rad(cam.fov) * 0.5) * (vp.x / vp.y) * 0.25
 	water.position = Vector3(t.x, 0.0, t.z)
+	if border_mat != null:
+		border_mat.set_shader_parameter("w", clampf(dist * 0.011, 0.22, 1.1))      # 拉远了线也看得见
+	if fill_mat != null:
+		var fa := smoothstep(FILL_NEAR, FILL_FAR, dist)      # 拉远了才给版图上色
+		fill_node.visible = fa > 0.01
+		fill_mat.set_shader_parameter("fade", fa)
 	(cam.get_parent().get_child(0) as WorldEnvironment).environment.fog_density = 0.0012 * 30.0 / maxf(30.0, dist)
 
 
@@ -682,6 +713,7 @@ func queue_redraw() -> void:
 		if cn.troops != int(ci.troops):
 			cn.troops = int(ci.troops)
 			cn.info.text = Lang.fix("%s %d" % [Game.fname(ci.f), int(ci.troops)])
+	_update_borders()
 	# 可选目标与选中的城：地上的光圈
 	for r in rings:
 		r.queue_free()
@@ -703,6 +735,266 @@ func queue_redraw() -> void:
 		var ring := _mi(self, tm, _flat(mk[1]), city_nodes[mk[0]].n.position + Vector3(0, 0.08, 0), Vector3.ZERO, Vector3.ONE, false)
 		ring.set_meta("pulse", mk[2])
 		rings.append(ring)
+
+
+# ───────────── 势力分界线 ─────────────
+
+# 每一格地归离它最近的城（太远的算无主之地）；只跟城的位置有关，换剧本才重算
+func _border_grid() -> void:
+	bnames = Game.cities.keys()
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for c in bnames:
+		var p := World.city_pos(c)
+		lo = lo.min(p)
+		hi = hi.max(p)
+	bx0 = floorf(lo.x - B_REACH) - B_STEP
+	by0 = floorf(lo.y - B_REACH) - B_STEP
+	bw = int(ceilf((hi.x + B_REACH - bx0) / B_STEP)) + 2
+	bh = int(ceilf((hi.y + B_REACH - by0) / B_STEP)) + 2
+	bgrid = PackedInt32Array()
+	bgrid.resize(bw * bh)
+	bgrid.fill(-1)
+	var bd := PackedFloat32Array()
+	bd.resize(bw * bh)
+	bd.fill(B_REACH * B_REACH)
+	var r := int(B_REACH / B_STEP) + 1
+	for i in bnames.size():
+		var p := World.city_pos(bnames[i])
+		var cx := int((p.x - bx0) / B_STEP)
+		var cy := int((p.y - by0) / B_STEP)
+		for iy in range(maxi(0, cy - r), mini(bh, cy + r + 1)):
+			var dy := (by0 + (iy + 0.5) * B_STEP - p.y) * LAT_K
+			for ix in range(maxi(0, cx - r), mini(bw, cx + r + 1)):
+				var dx := bx0 + (ix + 0.5) * B_STEP - p.x
+				var d := dx * dx + dy * dy
+				var k := iy * bw + ix
+				if d < bd[k]:
+					bd[k] = d
+					bgrid[k] = i
+	for iy in bh:
+		for ix in bw:
+			var k := iy * bw + ix
+			if bgrid[k] >= 0 and World.elevation(bx0 + (ix + 0.5) * B_STEP, by0 + (iy + 0.5) * B_STEP) <= 0.012:
+				bgrid[k] = -2
+	# 版图上色用的网格：每个有主的陆地格子一块，贴着地势
+	fill_cells = PackedInt32Array()
+	fill_verts = PackedVector3Array()
+	fill_idx = PackedInt32Array()
+	for iy in bh:
+		for ix in bw:
+			var k := iy * bw + ix
+			if bgrid[k] < 0:
+				continue
+			var n := fill_verts.size()
+			for o in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(1, 1), Vector2i(0, 1)]:
+				var lon: float = bx0 + (ix + int(o.x)) * B_STEP
+				var lat: float = by0 + (iy + int(o.y)) * B_STEP
+				fill_verts.append(pos3(lon, lat, maxf(0.0, height(lon, lat)) + 0.05))
+			for q in [0, 1, 2, 0, 2, 3]:
+				fill_idx.append(n + q)
+			fill_cells.append(k)
+	bgrid_for = "%s|%d" % [Game.scenario, Game.cities.size()]
+
+
+func _update_fill(cf: PackedInt32Array, fl: Array) -> void:
+	if fill_node == null:
+		fill_node = MeshInstance3D.new()
+		fill_mat = ShaderMaterial.new()
+		var sh := Shader.new()
+		sh.code = """shader_type spatial;
+render_mode unshaded, cull_disabled, shadows_disabled, depth_draw_never, depth_test_disabled;
+uniform float fade = 0.0;
+void fragment() { ALBEDO = pow(COLOR.rgb, vec3(2.2)); ALPHA = COLOR.a * fade; }
+"""
+		fill_mat.shader = sh
+		fill_mat.render_priority = -1
+		fill_node.material_override = fill_mat
+		fill_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(fill_node)
+	if fill_cells.is_empty():
+		fill_node.mesh = null
+		return
+	var fcol: Array = []
+	for f in fl:
+		var c := Game.fcolor(f)
+		fcol.append(Color(c.r, c.g, c.b, 0.27 if Game.factions.has(f) else 0.0))
+	var cols := PackedColorArray()
+	cols.resize(fill_verts.size())
+	for i in fill_cells.size():
+		var c: Color = fcol[cf[bgrid[fill_cells[i]]]]
+		for q in 4:
+			cols[i * 4 + q] = c
+	var arr: Array = []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = fill_verts
+	arr[Mesh.ARRAY_COLOR] = cols
+	arr[Mesh.ARRAY_INDEX] = fill_idx
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	fill_node.mesh = am
+
+
+func _update_borders() -> void:
+	if bgrid_for != "%s|%d" % [Game.scenario, Game.cities.size()]:
+		_border_grid()
+		border_sig = ""
+	var fl: Array = []       # 势力编号
+	var fid := {}
+	var cf := PackedInt32Array()
+	cf.resize(bnames.size())
+	var parts := PackedStringArray()
+	for i in bnames.size():
+		var f := str(Game.cities[bnames[i]].f) if Game.cities.has(bnames[i]) else ""
+		if not fid.has(f):
+			fid[f] = fl.size()
+			fl.append(f)
+		cf[i] = fid[f]
+		parts.append(f)
+	var sig := "|".join(parts)
+	for f in fl:
+		sig += "#" + Game.fcolor(f).to_html()
+	if sig == border_sig:
+		return
+	border_sig = sig
+	_update_fill(cf, fl)
+	# 每格归哪个势力
+	var own := PackedInt32Array()
+	own.resize(bw * bh)
+	for k in bw * bh:
+		own[k] = cf[bgrid[k]] if bgrid[k] >= 0 else bgrid[k]
+	# 相邻两格归属不同，中间那条格边就是界线的一小段。有向：编号大的一方总在前进方向的左手
+	var VW := bw + 1
+	var e_from := PackedInt32Array()
+	var e_to := PackedInt32Array()
+	var e_key := PackedInt32Array()
+	for iy in bh - 1:
+		for ix in bw - 1:
+			var a := own[iy * bw + ix]
+			if a == -2:
+				continue
+			for dir in 2:
+				var b := own[iy * bw + ix + 1] if dir == 0 else own[(iy + 1) * bw + ix]
+				if b == a or b == -2 or (a < 0 and b < 0):
+					continue
+				var v0: int
+				var v1: int
+				if dir == 0:      # 东邻：竖边，朝北走时左手是西
+					v0 = iy * VW + ix + 1
+					v1 = (iy + 1) * VW + ix + 1
+					if b > a:
+						var t := v0
+						v0 = v1
+						v1 = t
+				else:             # 北邻：横边，朝东走时左手是北
+					v0 = (iy + 1) * VW + ix
+					v1 = (iy + 1) * VW + ix + 1
+					if a > b:
+						var t2 := v0
+						v0 = v1
+						v1 = t2
+				e_from.append(v0)
+				e_to.append(v1)
+				e_key.append(maxi(a, b) * 1024 + mini(a, b) + 1)
+	var out := {}
+	var indeg := {}
+	var VN := VW * (bh + 1)
+	for i in e_from.size():
+		var k0 := e_key[i] * VN + e_from[i]
+		if not out.has(k0):
+			out[k0] = []
+		out[k0].append(i)
+		var k1 := e_key[i] * VN + e_to[i]
+		indeg[k1] = int(indeg.get(k1, 0)) + 1
+	var used := PackedByteArray()
+	used.resize(e_from.size())
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	border_segs = 0
+	for pass_i in 2:      # 先走有头有尾的线，再走闭合的圈
+		for i0 in e_from.size():
+			if used[i0] == 1 or (pass_i == 0 and indeg.has(e_key[i0] * VN + e_from[i0])):
+				continue
+			var key := e_key[i0]
+			var pts: Array = []
+			if pass_i == 0:
+				pts.append(_bvert(e_from[i0], VW))
+			var i := i0
+			var cur := 0
+			while true:
+				used[i] = 1
+				pts.append((_bvert(e_from[i], VW) + _bvert(e_to[i], VW)) * 0.5)      # 取每段中点：阶梯就成了斜线
+				cur = e_to[i]
+				var nxt := -1
+				for j in out.get(key * VN + cur, []):
+					if used[j] == 0:
+						nxt = j
+						break
+				if nxt < 0:
+					break
+				i = nxt
+			if cur == e_from[i0] and pts.size() > 2:
+				if pass_i == 0:
+					pts.remove_at(0)
+				pts.append(pts[0])
+			else:
+				pts.append(_bvert(cur, VW))
+			var sm: Array = [pts[0]]      # 再磨圆一遍
+			for k in pts.size() - 1:
+				sm.append(pts[k].lerp(pts[k + 1], 0.25))
+				sm.append(pts[k].lerp(pts[k + 1], 0.75))
+			sm.append(pts[pts.size() - 1])
+			var hi_f: int = key / 1024
+			var lo_f: int = key % 1024 - 1
+			_border_ribbon(st, sm, Game.fcolor(fl[hi_f]), Game.fcolor(fl[lo_f]) if lo_f >= 0 else Color(0, 0, 0, 0))
+	if border_node == null:
+		border_node = MeshInstance3D.new()
+		border_mat = ShaderMaterial.new()
+		var sh := Shader.new()
+		sh.code = """shader_type spatial;
+render_mode unshaded, cull_disabled, shadows_disabled, depth_draw_never;
+uniform float w = 0.5;
+void vertex() { VERTEX += NORMAL * w; }
+void fragment() { ALBEDO = pow(COLOR.rgb, vec3(2.2)); ALPHA = COLOR.a; }
+"""
+		border_mat.shader = sh
+		border_node.material_override = border_mat
+		border_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		border_node.extra_cull_margin = 4.0
+		add_child(border_node)
+	border_node.mesh = st.commit() if border_segs > 0 else null
+
+
+func _bvert(v: int, vw: int) -> Vector2:
+	return Vector2(bx0 + (v % vw) * B_STEP, by0 + (v / vw) * B_STEP)
+
+
+# 一条界线：左手一色、右手一色，各自由线心向外淡出；宽度由着色器按镜头远近撑开（法线里存的是往哪边撑）
+func _border_ribbon(st: SurfaceTool, path: Array, col_l: Color, col_r: Color) -> void:
+	var prev_p := Vector3.ZERO
+	var prev_s := Vector3.ZERO
+	for k in path.size():
+		var ll: Vector2 = path[k]
+		var p := pos3(ll.x, ll.y, maxf(0.0, height(ll.x, ll.y)) + 0.09)
+		var nx: Vector2 = path[mini(k + 1, path.size() - 1)]
+		var pv: Vector2 = path[maxi(k - 1, 0)]
+		var d := pos3(nx.x, nx.y) - pos3(pv.x, pv.y)
+		var side := Vector3(-d.z, 0, d.x).normalized()      # 右手
+		if k > 0:
+			border_segs += 1
+			for sd in 2:
+				var col := col_l if sd == 0 else col_r
+				if col.a <= 0.0:
+					continue
+				var sg := -1.0 if sd == 0 else 1.0
+				var c_in := Color(col.r, col.g, col.b, 0.95)
+				var c_out := Color(col.r, col.g, col.b, 0.0)
+				for v in [[prev_p, Vector3.ZERO, c_in], [prev_p, prev_s * sg, c_out], [p, Vector3.ZERO, c_in], [prev_p, prev_s * sg, c_out], [p, side * sg, c_out], [p, Vector3.ZERO, c_in]]:
+					st.set_color(v[2])
+					st.set_normal(v[1])
+					st.add_vertex(v[0])
+		prev_p = p
+		prev_s = side
 
 
 # ───────────── 队伍 ─────────────
@@ -771,13 +1063,13 @@ func _sync_parties(delta: float) -> void:
 	if started:
 		for p in World.parties:
 			var ll := Vector2(float(p.lon), float(p.lat))
-			if ll.distance_to(ppos) > (10.0 if p.kind == "army" else 7.0):
+			if ll.distance_to(ppos) > (10.0 if p.kind == "army" or p.kind == "convoy" else 7.0):
 				continue
 			var id := int(p.id)
 			seen[id] = true
 			if not party_nodes.has(id):
 				var bandit: bool = p.kind == "bandit"
-				var army: bool = p.kind == "army"
+				var army: bool = p.kind == "army" or (p.kind == "convoy" and int(p.men) >= 100)
 				var caravan: bool = p.kind == "caravan"
 				var f := str(p.f)
 				var look := ("%s:%s" % [Game.culture_at(ll.x, ll.y), Game.scenario]) if bandit else Game.look_of(f, str(p.home))
@@ -841,6 +1133,104 @@ func _process(delta: float) -> void:
 		if r.get_meta("pulse", false):
 			r.scale = Vector3(k, 1.0, k)
 	you_mark.rotation.y = clock * 0.8
+	_hover()
+
+
+# 光标停在城池、村落上：亮出名字和所属势力
+func _hover() -> void:
+	var vp := get_viewport()
+	var at := vp.get_mouse_position()
+	var spot: Array = ["", ""]
+	if not dragging and visible and not block_tip and vp.gui_get_hovered_control() == null and vp.get_visible_rect().has_point(at):
+		spot = spot_at(_ray_ll(at))
+	if spot[0] == "":
+		if tip != null:
+			tip.visible = false
+		tip_key = ""
+		return
+	if tip == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 0
+		add_child(layer)
+		tip = PanelContainer.new()
+		tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.09, 0.07, 0.05, 0.9)
+		sb.border_color = Color("#8a7448")
+		sb.set_border_width_all(1)
+		sb.set_corner_radius_all(4)
+		sb.set_content_margin_all(8)
+		tip.add_theme_stylebox_override("panel", sb)
+		var hb := HBoxContainer.new()
+		hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hb.add_theme_constant_override("separation", 8)
+		tip.add_child(hb)
+		tip_sw = ColorRect.new()
+		tip_sw.custom_minimum_size = Vector2(8, 0)
+		tip_sw.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hb.add_child(tip_sw)
+		tip_lb = Label.new()
+		tip_lb.add_theme_font_override("font", kai)
+		tip_lb.add_theme_font_size_override("font_size", 20)
+		tip_lb.add_theme_color_override("font_color", Color("#f4ead0"))
+		hb.add_child(tip_lb)
+		layer.add_child(tip)
+	var f: String = str(Game.cities[spot[1]].f) if spot[0] == "city" else Game.village_f(str(spot[1]))
+	var key: String = str(spot[1]) + "|" + f + "|" + str(Game.player.f) + "|" + str(Game.mstamp())
+	if key != tip_key:
+		tip_key = key
+		var head: String = Lang.fix(str(spot[1]))
+		if spot[0] == "village":
+			head += Lang.t("（%s 辖村）") % Lang.fix(str(Game.villages[spot[1]].city))
+		var rel := ""
+		if Game.player.started and f != "":
+			if f == str(Game.player.f):
+				rel = Lang.t("　本方")
+			elif Game.allied(f):
+				rel = Lang.t("　同盟")
+			elif Game.hostile(f):
+				rel = Lang.t("　敌对")
+		tip_lb.text = head + "\n" + Lang.fix(Game.fname(f)) + rel
+		if spot[0] == "village":
+			tip_lb.text += "\n" + Lang.fix(Lang.t("领主 %s　繁荣 %d（%s）") % [Game.owner_name(str(spot[1])), Game.pros(str(spot[1])), Game.pros_name(Game.pros(str(spot[1])))])
+		else:
+			var ws: Array = Game.wars_of(f).map(func(x): return Game.fname(x))
+			if not ws.is_empty():
+				tip_lb.text += "\n" + Lang.fix(Lang.t("交战：%s") % "、".join(ws.slice(0, 4)))
+		tip_sw.color = Game.fcolor(f)
+		tip.reset_size()
+	tip.visible = true
+	var sz := tip.size
+	var lim := vp.get_visible_rect().size
+	var q := at + Vector2(18, 20)
+	if q.x + sz.x > lim.x - 4:
+		q.x = at.x - sz.x - 12
+	if q.y + sz.y > lim.y - 4:
+		q.y = at.y - sz.y - 12
+	tip.position = q
+
+
+# 这处经纬度上是哪座城、哪个村：[种类, 名字]，都不是则两项皆空
+func spot_at(ll: Vector2) -> Array:
+	var best := ""
+	var best_d := 0.55 + dist * 0.006
+	for c in Game.cities:
+		var d := Vector2((float(Game.cities[c].lon) - ll.x), (float(Game.cities[c].lat) - ll.y) * LAT_K).length()
+		if d < best_d:
+			best_d = d
+			best = c
+	var bv := ""
+	var bvd := minf(best_d, 0.4 + dist * 0.006)
+	for v in Game.villages:
+		var d2 := Vector2((float(Game.villages[v].lon) - ll.x), (float(Game.villages[v].lat) - ll.y) * LAT_K).length()
+		if d2 < bvd:
+			bvd = d2
+			bv = v
+	if bv != "":
+		return ["village", bv]
+	if best != "":
+		return ["city", best]
+	return ["", ""]
 
 
 # ───────────── 鼠标 ─────────────
@@ -893,24 +1283,11 @@ func _pick(at: Vector2) -> void:
 		if bp >= 0:
 			party_clicked.emit(bp)
 			return
-	var best := ""
-	var best_d := 0.55 + dist * 0.006
-	for c in Game.cities:
-		var d := Vector2((float(Game.cities[c].lon) - ll.x), (float(Game.cities[c].lat) - ll.y) * LAT_K).length()
-		if d < best_d:
-			best_d = d
-			best = c
-	var bv := ""
-	var bvd := minf(best_d, reach)
-	for v in Game.villages:
-		var d2 := Vector2((float(Game.villages[v].lon) - ll.x), (float(Game.villages[v].lat) - ll.y) * LAT_K).length()
-		if d2 < bvd:
-			bvd = d2
-			bv = v
-	if bv != "":
-		village_clicked.emit(bv)
-	elif best != "":
-		city_clicked.emit(best)
+	var spot := spot_at(ll)
+	if spot[0] == "village":
+		village_clicked.emit(spot[1])
+	elif spot[0] == "city":
+		city_clicked.emit(spot[1])
 	else:
 		ground_clicked.emit(ll)
 

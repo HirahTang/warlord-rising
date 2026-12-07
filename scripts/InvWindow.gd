@@ -390,7 +390,7 @@ func refresh() -> void:
 	for c in tab_box.get_children():
 		c.queue_free()
 	tiles.clear()
-	var names := {"inv": Lang.t("装备"), "shop": Lang.t("市集"), "trade": Lang.t("货物"), "squad": Lang.t("部曲"), "spoils": Lang.t("战利品"), "pris": Lang.t("俘虏"), "char": Lang.t("人物")}
+	var names := {"inv": Lang.t("装备"), "shop": Lang.t("市集"), "trade": Lang.t("货物"), "squad": Lang.t("部曲"), "econ": Lang.t("收支"), "spoils": Lang.t("战利品"), "pris": Lang.t("俘虏"), "char": Lang.t("人物")}
 	for i in tabs_avail.size():
 		var tn: String = tabs_avail[i]
 		var tb := Button.new()
@@ -412,6 +412,8 @@ func refresh() -> void:
 			_build_trade()
 		"squad":
 			_build_squad()
+		"econ":
+			_build_econ()
 		"spoils":
 			_build_spoils()
 		"pris":
@@ -629,17 +631,18 @@ func _build_trade() -> void:
 		ic.focus_mode = Control.FOCUS_NONE
 		var info := RichTextLabel.new()
 		info.bbcode_enabled = true
-		info.custom_minimum_size = Vector2(330, 74)
+		info.custom_minimum_size = Vector2(236, 74)
 		info.scroll_active = false
 		info.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var pc := "b8e6a0" if buy < base * 0.95 else ("ff8a7a" if buy > base * 1.25 else "f0e6d0")
 		info.text = Lang.fix("[font_size=20]%s[/font_size]　%s\n%s" % [str(DB.GOODS[gid].name), Lang.t("持有 %d") % have,
 			(Lang.t("买 [color=#%s]%d[/color]　卖 %d　（平价 %d）") % [pc, buy, sell, int(base)]) if on_sale else (Lang.t("此地无货　卖 [color=#%s]%d[/color]　（平价 %d）") % [pc, sell, int(base)])])
 		row.add_child(info)
-		for spec in [[Lang.t("买 1"), 1], [Lang.t("买 5"), 5], [Lang.t("卖 1"), -1], [Lang.t("全卖"), -9999]]:
+		# 「买满」：买到驮不动为止，钱不够就把钱花光
+		for spec in [[Lang.t("买 1"), 1], [Lang.t("买 5"), 5], [Lang.t("买满"), 9999], [Lang.t("卖 1"), -1], [Lang.t("全卖"), -9999]]:
 			var n: int = spec[1]
 			var b := Tile.new()
-			b.custom_minimum_size = Vector2(62, 62)
+			b.custom_minimum_size = Vector2(54, 62)
 			b.label = Lang.fix(str(spec[0]))
 			b.key = "t:%s:%d" % [gid, n]
 			b.disabled = (n > 0 and (not on_sale or int(p.gold) < buy or Game.cargo_used() >= Game.cargo_cap())) or (n < 0 and have <= 0)
@@ -664,12 +667,16 @@ func _build_trade() -> void:
 func _build_squad() -> void:
 	var roster: Array = Game.squad()
 	_title(Lang.t("随军 %d / %d　其中负伤 %d 人　（上限看统率；负伤的养好了才能上阵，在城里、村里好得快）") % [roster.size(), Game.squad_cap(), Game.wounded_size()], Vector2(0, 0), 1300)
+	# 按兵种、等级、路线分栏；经验已够三级、还没选路线的另成一栏（排在最前，等你发话）
 	var stacks := {}
 	for e in roster:
-		var lv: int = Game.level_of(int(e.xp))
-		var key := "%s:%d" % [str(e.k), lv]
+		var lv: int = Game.elv(e)
+		var wait: bool = Game.pending(e)
+		var br: int = Game.ebr(e) if lv >= 3 else 0
+		var cul: String = Game.ecul(e) if lv >= 1 else "han"      # 新卒各地都一样，不分栏
+		var key := "%s:%s:%d:%s" % [str(e.k), cul, lv, "p" if wait else str(br)]
 		if not stacks.has(key):
-			stacks[key] = {"k": str(e.k), "lv": lv, "n": 0, "w": 0, "kills": 0, "best": e}
+			stacks[key] = {"k": str(e.k), "lv": lv, "br": br, "cul": cul, "wait": wait, "n": 0, "w": 0, "kills": 0, "best": e}
 		var st: Dictionary = stacks[key]
 		st.n += 1
 		st.kills += int(e.get("kills", 0))
@@ -679,16 +686,18 @@ func _build_squad() -> void:
 			st.best = e
 	var keys: Array = stacks.keys()
 	keys.sort_custom(func(a2, b2):
+		if stacks[a2].wait != stacks[b2].wait:
+			return stacks[a2].wait
 		if stacks[a2].lv != stacks[b2].lv:
 			return stacks[a2].lv > stacks[b2].lv
 		return str(a2) < str(b2))
 	var vb := _rows(Vector2(0, 38), Vector2(1340, 500))
 	_row(vb, Lang.t("行军速度 %s（平地上 %s）：人越多越慢，骑兵多则快，驮货、押俘虏拖脚程，山地、密林、水路慢；“行军”技能每级 +3%%") % [World.speed_text(World.player_speed()), World.speed_text(World.player_speed(false))], 1200, Color("#ffd98a"))
-	_row(vb, Lang.t("士气 %d（%s，会往 %d 靠）　每七天军饷 %d 金　粮食 %d 份，够吃 %d 天（六十人一天一份）") % [Game.morale(), Game.morale_name(), Game.morale_target(), Game.weekly_wage(), Game.grain(), mini(999, Game.food_days())], 1200, Color("#ffd98a"))
+	_row(vb, Lang.t("士气 %d（%s，会往 %d 靠）　每月军饷 %d 金　粮食 %d 份，够吃 %d 天（六十人一天一份）") % [Game.morale(), Game.morale_name(), Game.morale_target(), Game.weekly_wage(), Game.grain(), mini(999, Game.food_days())], 1200, Color("#ffd98a"))
 	for cd in Game.comps():
 		var cn := str(cd.name)
 		var cw := float(cd.get("w", 0.0))
-		var crow := _row(vb, Lang.t("同伴 %s　武 %d　统 %d　每七天 %d 金%s") % [cn, int(cd.war), int(cd.lead), int(cd.wage), (Lang.t("　负伤（还要养 %d 天）") % ceili(cw)) if cw > 0.0 else ""], 1100, Color("#ffd24a"))
+		var crow := _row(vb, Lang.t("同伴 %s　武 %d　统 %d　每月 %d 金%s") % [cn, int(cd.war), int(cd.lead), int(cd.wage) * 2, (Lang.t("　负伤（还要养 %d 天）") % ceili(cw)) if cw > 0.0 else ""], 1100, Color("#ffd24a"))
 		_act(crow, "sq:c:" + cn, Lang.t("辞退"), false, func():
 			_say(Game.act_dismiss_comp(cn))
 			Game.save_game()
@@ -696,17 +705,87 @@ func _build_squad() -> void:
 	var cols := [Color("#cfc8b8"), Color("#e8e0d0"), Color("#8fd0ff"), Color("#8fd0ff"), Color("#d9a0ff"), Color("#ffd24a")]
 	for key in keys:
 		var st2: Dictionary = stacks[key]
-		var nx := Lang.t("已到顶") if st2.lv >= 5 else Lang.t("最老的一个差 %d 经验升【%s】") % [int(DB.TROOP_XP[st2.lv + 1]) - int(st2.best.xp), str(DB.TROOP_TREE[st2.k][st2.lv + 1][0])]
-		var row := _row(vb, Lang.t("%s·%s　× %d%s　　共斩 %d　　%s") % [DB.TROOPS[st2.k], DB.TROOP_TREE[st2.k][st2.lv][0], int(st2.n), (Lang.t("（伤 %d）") % int(st2.w)) if int(st2.w) > 0 else "", int(st2.kills), nx], 1100, cols[st2.lv])
 		var kk: String = st2.k
 		var ll: int = st2.lv
+		var bb: int = st2.br
+		var cc: String = st2.cul
+		var tag: String = (Lang.t(str(DB.CULT_NAME[cc])) + "·") if ll >= 1 else ""
+		if st2.wait:      # 经验够了：由你定走哪条路线
+			var row0 := _row(vb, Lang.t("★ %s%s·%s　× %d%s　经验已够，可晋升三级——选路线：") % [tag, DB.TROOPS[kk], Game.troop_title(kk, 2, 0, cc), int(st2.n), (Lang.t("（伤 %d）") % int(st2.w)) if int(st2.w) > 0 else ""], 600, Color("#ffd24a"))
+			for br2 in 2:
+				var rname: String = "%s→%s" % [Game.route_name(cc, kk, br2), Game.troop_title(kk, 3, br2, cc)]
+				_act(row0, "sq:p1:%s:%s:%d" % [kk, cc, br2], Lang.t("%s ×1") % rname, false, func():
+					_say(Game.act_promote(kk, br2, 1, cc))
+					Game.save_game()
+					refresh(), 190)
+				_act(row0, "sq:pa:%s:%s:%d" % [kk, cc, br2], Lang.t("全部"), false, func():
+					_say(Game.act_promote(kk, br2, -1, cc))
+					Game.save_game()
+					refresh(), 70)
+			for br3 in 2:
+				var seq: Array = []
+				for lv3 in range(3, 6):
+					seq.append("%s（%s）" % [Game.troop_title(kk, lv3, br3, cc), Lang.t(Game.troop_perk(kk, lv3, br3, cc))])
+				_row(vb, "　　【%s】%s" % [Game.route_name(cc, kk, br3), " → ".join(seq)], 1300, Color("#b8ad98"))
+			continue
+		var nx := Lang.t("已到顶") if ll >= 5 else (Lang.t("最老的一个差 %d 经验升【%s】") % [int(DB.TROOP_XP[ll + 1]) - int(st2.best.xp), Game.troop_title(kk, ll + 1, bb, cc)] if ll != 2 else Lang.t("最老的一个差 %d 经验可选路线升三级") % (int(DB.TROOP_XP[3]) - int(st2.best.xp)))
+		var row := _row(vb, Lang.t("%s·%s　× %d%s　　共斩 %d　　%s") % [tag + DB.TROOPS[kk], Game.troop_title(kk, ll, bb, cc) + ((Lang.t("〔%s〕") % Game.route_name(cc, kk, bb)) if ll >= 3 else ""), int(st2.n), (Lang.t("（伤 %d）") % int(st2.w)) if int(st2.w) > 0 else "", int(st2.kills), nx], 1100, cols[ll])
 		_act(row, "sq:d:" + str(key), Lang.t("遣散 1"), false, func():
-			Game.act_dismiss_troop(kk, ll)
+			Game.act_dismiss_troop(kk, ll, bb, cc if ll >= 1 else "")
 			Game.save_game()
 			refresh(), 110)
 	if keys.is_empty():
 		_row(vb, Lang.t("（眼下一个随军也没有。到城里、村里的募兵处，或酒肆里找佣兵。）"), 900, Color("#b8ad98"))
-	tip.text = Lang.fix(Lang.t("上阵活下来 +4 经验，每斩一人 +6，得胜 +3。经验够了自己升一级，各兵种每升一级另得一样专长。"))
+	tip.text = Lang.fix(Lang.t("上阵活下来 +4 经验，每斩一人 +6，得胜 +3。前两级经验够了自己升；升三级要你在这里选路线，选定后四、五级沿这条路线自己升。"))
+
+
+# ── 收支页：每月预计的进项出项，上月与本月实际入账，还没收的村税 ──
+func _build_econ() -> void:
+	var lg: Dictionary = Game.ledger()
+	var net: int = lg.net
+	_title(Lang.t("每月预计：净%s %d 金　　现有军资 %d 金") % [Lang.t("入") if net >= 0 else Lang.t("出"), absi(net), int(Game.player.gold)], Vector2(0, 0), 1300)
+	var vb := _rows(Vector2(0, 38), Vector2(1340, 500))
+	var green := Color("#9be08a")
+	var red := Color("#ff9a8a")
+	var dim := Color("#b8ad98")
+	var si := 0
+	for r in lg.inc:
+		si += int(r[1])
+	_row(vb, Lang.t("【每月进项】　合计 +%d 金") % si, 1200, Color("#ffd98a"))
+	for r in lg.inc:
+		_row(vb, "　　%s　　+%d" % [str(r[0]), int(r[1])], 1200, green)
+	if lg.inc.is_empty():
+		_row(vb, Lang.t("　　（没有按月的进项。投一家领俸禄、受封地，或自立为主收城税。）"), 1200, dim)
+	var so := 0
+	for r in lg.exp:
+		so += int(r[1])
+	_row(vb, Lang.t("【每月出项】　合计 -%d 金") % so, 1200, Color("#ffd98a"))
+	for r in lg.exp:
+		_row(vb, "　　%s　　-%d" % [str(r[0]), int(r[1])], 1200, red)
+	if lg.exp.is_empty():
+		_row(vb, Lang.t("　　（没有按月的出项。）"), 1200, dim)
+	_row(vb, Lang.t("　　粮食每月吃掉约 %d 份（现有 %d 份，够 %d 天），要自己在市上买") % [ceili(Game.food_per_day() * 30.0), Game.grain(), mini(999, Game.food_days())], 1200, dim)
+	var lv: Array = Game.levy_list()
+	if not lv.is_empty():
+		var tot := 0
+		var names: Array = []
+		for r in lv:
+			tot += int(r[1])
+			if names.size() < 6:
+				names.append("%s %d" % [str(r[0]), int(r[1])])
+		_row(vb, Lang.t("【村落存税】　共 %d 金等你亲自去收（进村住下，一天收一天的）") % tot, 1200, Color("#ffd98a"))
+		_row(vb, "　　" + "、".join(names) + (Lang.t(" 等 %d 处") % lv.size() if lv.size() > 6 else ""), 1200, green)
+	for spec in [["cur", Lang.t("【本月至今实际入账】")], ["last", Lang.t("【上月实际入账】")]]:
+		var rows: Array = Game.book_rows(str(spec[0]))
+		if rows.is_empty():
+			continue
+		var sum := 0
+		for r in rows:
+			sum += int(r[1])
+		_row(vb, "%s　%s%d" % [str(spec[1]), "+" if sum >= 0 else "-", absi(sum)], 1200, Color("#ffd98a"))
+		for r in rows:
+			_row(vb, "　　%s　　%s%d" % [str(r[0]), "+" if int(r[1]) >= 0 else "-", absi(int(r[1]))], 1200, green if int(r[1]) >= 0 else red)
+	tip.text = Lang.fix(Lang.t("这里只算按月来去的账和亲手征的税；买卖、战利品、擂台彩头、赏赐这些一次性的进出不在其内。"))
 
 
 # ── 人物页：等级、属性、技能 ──
@@ -768,6 +847,7 @@ func _act(parent: Node, key: String, text: String, off: bool, cb: Callable, w :=
 	b.focus_entered.connect(func(): focus_key = b.key)
 	b.pressed.connect(func():
 		focus_key = b.key
+		Game.plog("tile", {"k": key.substr(0, 40), "t": text.substr(0, 30)})
 		cb.call())
 	return b
 
@@ -797,6 +877,7 @@ func _row(parent: Node, text: String, w: float, col := Color("#f0e6d0")) -> HBox
 	var l := Label.new()
 	l.text = Lang.fix(text)
 	l.custom_minimum_size = Vector2(w, 46)
+	l.clip_text = true      # 字再长也不把这一行撑出屏幕
 	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	l.add_theme_font_size_override("font_size", 19)
 	l.add_theme_color_override("font_color", col)
@@ -885,7 +966,7 @@ func _build_pris() -> void:
 	for g in Game.captives():
 		var gd: Dictionary = Game.gens[g]
 		var from := str(gd.get("from", ""))
-		var grow := _row(vb, Lang.t("敌将 %s　武 %d　统 %d　（%s）") % [str(g), int(gd.war), int(gd.lead), Game.fname(from) if from != "" else Lang.t("在野")], 380, Color("#ffd24a"))
+		var grow := _row(vb, Lang.t("敌将 %s　武 %d　统 %d　（%s）") % [str(g), int(gd.war), int(gd.lead), Game.fname(from) if from != "" else Lang.t("无主")], 380, Color("#ffd24a"))
 		_act(grow, "cp:r:" + str(g), Lang.t("劝降为同伴　约 %d%%") % roundi(Game.cap_chance(g) * 100), false, func():
 			var m: String = Game.act_cap_recruit(g)
 			Game.save_game()

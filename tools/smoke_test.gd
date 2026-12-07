@@ -161,7 +161,7 @@ func _court() -> void:
 		G.gens.erase(g)
 	G.factions.erase("曹操")
 	G.notices.clear()
-	check(G.my_gens().size() == 2 and G.income() == 90 + 60, "岁入 %d（小城 90 + 国都 60）" % G.income())
+	check(G.my_gens().size() == 2 and G.income() == 90 + 60 + _vill_rent(), "岁入 %d（小城 90 + 国都 60 + 直辖村租 %d）" % [G.income(), _vill_rent()])
 	# 灭国：全员被俘，交给君主发落
 	G.capture_city("平原", "player", 4000, 0)
 	var caps: Array = G.my_captives()
@@ -306,6 +306,9 @@ func _diplo() -> void:
 	G.cities["陈留"].troops = 80000
 	G.cities[t].troops = 800
 	check(G.odds("陈留", t, G.dispatch_gens("陈留")) > 1.5 and G.dispatch_gens("陈留").size() == 3, "遣将胜算估计：%s" % G.odds_text(G.odds("陈留", t, G.dispatch_gens("陈留"))))
+	check(G.act_dispatch(t).contains("宣战") and G.pending_battle == null, "没宣战的不能遣将去打")
+	check(G.act_declare(tf).contains("宣战") and G.at_war("player", tf) and G.hostile(tf), "君主宣战：两家进入交战")
+	G.notices.clear()
 	var msg: String = G.act_dispatch(t)
 	_march()
 	check(msg == "" and G.cities[t].f == "player" and str(G.notices).contains("捷报"), "遣将代攻 %s：不经亲自上阵即攻克，并有捷报" % t)
@@ -325,13 +328,18 @@ func _diplo() -> void:
 	var n_city: int = G.faction_cities("player").size()
 	if not nb2.is_empty():
 		for i in 30:
+			G._gov_campaigns()
+		check(G.faction_cities("player").size() == n_city and W_parties_army() == 0, "没宣战时进取的太守按兵不动")
+		for n in nb2:
+			G.declare_war("player", str(G.cities[n].f), true)
+		for i in 30:
 			G.cities["陈留"].troops = 80000
 			for n in nb2:
 				if G.cities[n].f != "player":
 					G.cities[n].troops = 800
 			G._gov_campaigns()
 		_march()
-		check(G.faction_cities("player").size() > n_city and G.gens["夏侯惇"].city == "陈留", "进取的太守自行出兵拓地（%d → %d 城），本人仍回任" % [n_city, G.faction_cities("player").size()])
+		check(G.faction_cities("player").size() > n_city and str(G.gens["夏侯惇"].gov) != "陈留" and str(G.gens["夏侯惇"].city) == str(G.gens["夏侯惇"].gov) and str(G.cities[str(G.gens["夏侯惇"].gov)].f) == "player", "进取的太守自行出兵拓地（%d → %d 城），本人移镇新前线 %s" % [n_city, G.faction_cities("player").size(), str(G.gens["夏侯惇"].gov)])
 	G.act_stance("夏侯惇")
 	n_city = G.faction_cities("player").size()
 	for i in 20:
@@ -703,7 +711,7 @@ func _career() -> void:
 	check(int(G.player.merit) > 0 and W.find(int(bp.id)) == null, "击溃山贼得功勋，贼伙消失")
 	check(G.enter_city("邺") == "" and G.player.in_city, "回城")
 	var hp: Dictionary = W.add("patrol", "袁绍", "颜良", W.player_pos(), 30, {"home": "南皮", "gens": ["颜良"]})
-	check(W.hostile(hp) == G.borders("袁绍", "韩馥") and not G.hostile("韩馥") and G.can_enter("邺"), "接壤的别家部队是敌人，本国不是")
+	check(W.hostile(hp) == G.at_war("袁绍", "韩馥") and not G.hostile("韩馥") and G.can_enter("邺"), "接壤的别家部队是敌人，本国不是")
 	W.remove(hp)
 	G.notices.clear()
 	G.player.merit = 2000
@@ -725,6 +733,7 @@ func _career() -> void:
 		G.player.in_city = true
 		if tgt != "":
 			G.cities[c].troops = 60000
+			G.declare_war(str(G.player.f), str(G.cities[tgt].f), true)
 			if G.act_siege(tgt) == "":
 				G.pending_battle.att_troops = 100000      # 自检只验流程：当作兵力充足
 				_auto_pending()
@@ -763,6 +772,7 @@ func _career() -> void:
 					break
 				continue
 			G.player.in_city = true
+			G.declare_war(str(G.player.f), str(G.cities[t2].f), true)
 			if G.act_siege(t2) == "":
 				G.pending_battle.att_troops = 100000
 		_auto_pending()
@@ -805,3 +815,19 @@ func _start_battle(kind: String) -> void:
 				if u.mounted and not u.is_player and not u.is_general:
 					saw_cav += 1
 		player_mounted = battle.player.mounted and battle.player.armor_def > 0.0
+
+
+func W_parties_army() -> int:
+	var n := 0
+	for p in root.get_node("World").parties:
+		if p.kind == "army":
+			n += 1
+	return n
+
+
+func _vill_rent() -> int:
+	var n := 0
+	for v in G.villages:
+		if G.village_f(v) == "player" and G.village_owner(v) == "":
+			n += 5 + int(G.pros(v) * 0.3)
+	return n

@@ -98,7 +98,7 @@ func _process(d: float) -> bool:
 			G.gens["颜良"].erase("tried")
 			cm = G.act_cap_recruit("颜良")
 		check(not G.comp("颜良").is_empty() and not G.captives().has("颜良") and G.comps_fit().has("颜良"), "劝降：颜良成了同伴")
-		check(G.act_dismiss_comp("颜良") != "" and G.is_free_agent("颜良"), "辞退后他流落在野")
+		check(G.act_dismiss_comp("颜良") != "" and not G.is_free_agent("颜良") and not G.is_captive("颜良") and str(G.gens["颜良"].f) != "", "辞退后他另投一家，不会在野")
 		G.player.cha = 10
 		G.spoils()
 		G.gens["颜良"].f = "袁绍"

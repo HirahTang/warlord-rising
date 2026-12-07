@@ -19,6 +19,7 @@ var land: PackedVector2Array
 var isles: Array = []
 var lakes: Array = []
 var rng := RandomNumberGenerator.new()
+var _convoys: Array = []     # 这一步里你麾下在路上的队伍（给山贼、敌军巡逻队找目标用）
 # 高度图（tools/gen_map.py 生成）：每像素 1/16 度，R、G 合成高度，B 林木，A 干旱
 const H_LON0 := -18.0
 const H_LAT1 := 60.0
@@ -181,7 +182,12 @@ func hostile(p: Dictionary) -> bool:
 func label(p: Dictionary) -> String:
 	if p.kind == "caravan":
 		return Lang.t("%s商队") % Game.fname(str(p.f))
+	if p.kind == "convoy":
+		var cg := str(p.gens[0])
+		return (Lang.t("%s·调兵队") if Game.road_load(p) > 0 else Lang.t("%s一行")) % cg
 	if p.kind == "army":
+		if str(p.get("legion_name", "")) != "":
+			return Lang.t("%s·%s") % [Game.fname(str(p.f)), str(p.legion_name)]
 		return Lang.t("%s军") % Game.fname(str(p.f))
 	return str(p.name)
 
@@ -203,16 +209,33 @@ const BASE_SPEED := 0.56      # 度 / 天
 # 脚下这块地走得快不快：水路、山地、密林都慢
 func terrain_mult(at: Vector2) -> float:
 	if is_sea(at):
-		return 0.6
+		return 0.75
 	var h := elevation(at.x, at.y)
 	var m := 1.0
 	if h > 0.9:
-		m = 0.6
+		m = 0.75
 	elif h > 0.45:
-		m = 0.8
+		m = 0.9
 	if forest(at.x, at.y) > 0.45:
 		m *= 0.85
 	return m
+
+
+# 这块地是什么地形：sea 水面 / mountain 山地 / hill 丘陵 / forest 密林 / coast 水边 / plain 平地
+func terrain_kind(at: Vector2) -> String:
+	if is_sea(at):
+		return "sea"
+	var h := elevation(at.x, at.y)
+	if h > 0.9:
+		return "mountain"
+	if forest(at.x, at.y) > 0.45:
+		return "forest"
+	if h > 0.45:
+		return "hill"
+	for o in [Vector2(0.22, 0), Vector2(-0.22, 0), Vector2(0, 0.18), Vector2(0, -0.18)]:
+		if is_sea(at + o):
+			return "coast"
+	return "plain"
 
 
 func forest(lon: float, lat: float) -> float:
@@ -298,12 +321,15 @@ func step(st: float) -> void:
 	var outside: bool = live and not Game.player.get("in_city", false)
 	var pstr := float(Game.party_men()) * (1.0 + 0.06 * Game.army_vet())
 	_sync_escorts(ppos, outside, st)
+	_convoys = parties.filter(func(x): return x.kind == "convoy")
 	for p in parties.duplicate():
 		if not parties.has(p) or p.kind == "escort":
 			continue
 		p.cool = maxf(0.0, float(p.cool) - st)
 		if p.kind == "army":
 			_march(p, st)
+		elif p.kind == "convoy":
+			_convoy_run(p, st)
 		elif p.kind == "caravan":
 			_trade_run(p, st, ppos, outside, pstr)
 		else:
@@ -377,9 +403,37 @@ func _march(p: Dictionary, st: float) -> void:
 	if not Game.cities.has(to):
 		remove(p)
 		return
+	# 打你的城：先在城外扎营三四天再攻，你在附近就来得及赶回去守
+	if p.has("camp"):
+		p.camp = float(p.camp) - st
+		if float(p.camp) <= 0.0 or not Game.siege_waits(p):      # 日子到了；或你已进城、城已易手、两家罢兵
+			remove(p)
+			Game.army_arrive(p)
+		return
+	if Game.siege_waits(p) and pos_of(p).distance_to(city_pos(to)) < 0.34:
+		p["camp"] = Game.rng.randf_range(3.0, 4.0)
+		Game.siege_camped(p)
+		return
 	if _toward(p, city_pos(to), 1.0, st, false) and pos_of(p).distance_to(city_pos(to)) < 0.12:
 		remove(p)
 		Game.army_arrive(p)
+
+
+# 你麾下调兵、赴任的队伍：沿己方城池一城一城地走；路上碰着敌军、山贼就得打一场
+func _convoy_run(p: Dictionary, st: float) -> void:
+	var hop := str(p.hop)
+	if not Game.cities.has(hop) or str(Game.cities[hop].f) != "player":
+		Game.road_blocked(p)
+		return
+	if _toward(p, city_pos(hop), 1.0, st, false) and pos_of(p).distance_to(city_pos(hop)) < 0.12:
+		Game.road_reached(p)
+	if not parties.has(p):
+		return
+	for o in parties:
+		if o.kind != "convoy" and o.kind != "escort" and o.kind != "caravan" and float(o.cool) <= 0.0 and hostile(o) \
+				and pos_of(o).distance_to(pos_of(p)) < CONTACT:
+			Game.road_clash(p, o)
+			return
 
 
 # 商队：沿路走向下一座城；敌对的强队靠近就绕着跑，被山贼截住就没了
@@ -430,6 +484,13 @@ func _roam(p: Dictionary, st: float, ppos: Vector2, outside: bool, pstr: float) 
 			p.ty = at.y + away.y * 1.5
 			chasing = true
 			sp *= 0.95
+	if not chasing and float(p.cool) <= 0.0 and hostile(p):      # 见了你家落单的调兵、赴任队伍，吃得下就扑上去
+		for c in _convoys:
+			if at.distance_to(pos_of(c)) < SIGHT * 0.7 and strength(p) > strength(c) * 1.1:
+				p.tx = c.lon
+				p.ty = c.lat
+				chasing = true
+				break
 	if not chasing and float(p.think) <= 0.0:
 		p.think = rng.randf_range(2.0, 5.0)
 		var anchor := at
@@ -484,7 +545,7 @@ func _populate(ppos: Vector2) -> void:
 	var n_caravan := 0
 	var patrol_home := {}
 	for p in parties.duplicate():
-		if p.kind == "army":
+		if p.kind == "army" or p.kind == "convoy":
 			continue
 		if p.kind == "caravan":
 			if pos_of(p).distance_to(ppos) > FAR:

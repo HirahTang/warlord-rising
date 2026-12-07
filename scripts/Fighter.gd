@@ -68,6 +68,9 @@ var think := 0.0
 var in_squad := false
 var hold_pos := Vector3.ZERO
 var fleeing := false
+var los_cd := 0.0            # 弓手：隔多久看一次箭路通不通
+var los_block := false       # 眼下这个目标被墙、屋、树干挡着
+var los_hold := 0.0          # 刚换了个射得着的目标：这段时间里不改回“最近的那个”
 var kb := Vector3.ZERO
 var model
 var dodge_cd := 0.0
@@ -96,6 +99,7 @@ var horse_col := Color("#6b4a2b")
 var foot_speed := 4.0
 var horse_mult := 1.0
 var body_shape: CapsuleShape3D
+var rad := 0.36          # 身子的半径（和 body_shape 同步；挤人时每帧要读几千次，直接存着）
 var zone := 0            # 攻城战：0 城外 1 城头 2 城内
 var base_y := 0.0
 var link_t := -1.0       # 正在攀云梯 / 走马道
@@ -104,11 +108,15 @@ var link_b := Vector3.ZERO
 var link_dur := 1.0
 var link_zone := 0
 var siege_role := randi() % 4     # 3 = 撞城门；城门破后 2、3 走城门，0、1 仍登云梯
-var siege_x := randf_range(-2.6, 2.6)
+const GX := 6.6          # 城门门洞净宽的一半（同 Battle.GATE_X）
+var siege_x := randf_range(-GX + 0.5, GX - 0.5)
 var flee_t := 0.0
 var hoof_t := 0.0
 var moat_side := 1       # 在护城河的哪一边：1 城外，-1 城墙根
-var lod_id := randi() % 3
+var lod_id := randi() % 30
+var shadow_lv := 0
+var sim_k := 1
+var off_cam := false
 # 兵种专长（由 apply_troop 设置）
 var troop_lv := 0
 var roster_i := -1        # 在玩家亲兵名册里的序号
@@ -152,12 +160,14 @@ func setup(p_battle, p_team: int, color: Color, p_kind: String, p_name := "", p_
 	team_color = color
 	horse_col = p_horse_col
 	motion_mode = CharacterBody3D.MOTION_MODE_FLOATING
+	collision_layer = 4      # 兵与兵之间不走物理碰撞（挤成一团时太费），互相挡路由 Battle.crowd_block 算
 	collision_mask = 3
 	var cs := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = 0.5 if mounted else 0.36
 	cap.height = 1.8
 	body_shape = cap
+	rad = cap.radius
 	cs.shape = cap
 	cs.position.y = 0.9
 	add_child(cs)
@@ -269,6 +279,7 @@ func set_mounted(on: bool) -> bool:
 	model.build(team_color, kind, weapon, gname, mounted, horse_col, str(battle.looks[team]) if battle != null else "")
 	move_speed = foot_speed * (horse_mult if on else 1.0)
 	body_shape.radius = 0.5 if on else 0.36
+	rad = body_shape.radius
 	if label != null:
 		label.position.y = 3.3 if on else 2.75
 	set_weapon(weapon, false)
@@ -276,10 +287,21 @@ func set_mounted(on: bool) -> bool:
 
 
 # 亲兵按兵种等级得到的加成与专长。k: dao / spear / bow / cav
-func apply_troop(k: String, lv: int) -> void:
+func apply_troop(k: String, lv: int, route := "a", cul := "") -> void:
 	troop_lv = lv
 	max_hp *= 1.0 + 0.08 * lv
 	dmg *= 1.0 + 0.06 * lv
+	var el: Array = DB.CULT_ELITE.get(cul, [])      # 各地的看家兵种：三级起另有加成
+	if lv >= 3 and not el.is_empty() and str(el[0]) == k:
+		max_hp *= float(el[2])
+		dmg *= float(el[3])
+		move_speed *= float(el[4])
+	if route != "a" and lv >= 3:      # 另两条路线：前两级相同，三级起换一套专长
+		if route == "b":
+			_apply_alt(k, lv)
+		else:
+			_apply_c(k, lv)
+		lv = 2
 	match k:
 		"dao":
 			if lv >= 1:
@@ -325,7 +347,77 @@ func apply_troop(k: String, lv: int) -> void:
 				charge_mult = 1.7
 				move_speed *= 1.08
 	hp = max_hp
-	model.set_rank(lv)
+	model.set_rank(troop_lv)
+
+
+func _apply_c(k: String, lv: int) -> void:
+	match k:
+		"dao":
+			dmg *= 1.15
+			hit_brk = true
+			if lv >= 4:
+				max_hp *= 1.15
+			if lv >= 5:
+				dmg *= 1.2
+		"spear":
+			armor_def = maxf(armor_def, 0.15)
+			if lv >= 4:
+				anti_cav = 1.5
+				max_hp *= 1.1
+			if lv >= 5:
+				armor_def = maxf(armor_def, 0.3)
+		"bow":
+			shot_cd = 0.8
+			move_speed *= 1.08
+			if lv >= 4:
+				dmg *= 1.15
+			if lv >= 5:
+				shot_cd = 0.65
+		"cav":
+			armor_def = maxf(armor_def, 0.2)
+			move_speed *= 0.95
+			if lv >= 4:
+				max_hp *= 1.25
+			if lv >= 5:
+				charge_mult = 1.7
+				armor_def = maxf(armor_def, 0.3)
+
+
+func _apply_alt(k: String, lv: int) -> void:
+	match k:
+		"dao":
+			move_speed *= 1.1
+			dmg *= 1.1
+			if lv >= 4:
+				dmg *= 1.25
+				anti_cav = 1.3
+			if lv >= 5:
+				max_hp *= 1.15
+				atk_time = 0.85
+		"spear":
+			move_speed *= 1.1
+			if lv >= 4:
+				reach += 0.3
+				atk_time = 0.85
+			if lv >= 5:
+				max_hp *= 1.2
+				dmg *= 1.15
+		"bow":
+			dmg *= 1.3
+			shot_cd = 1.25
+			if lv >= 4:
+				shot_range += 6.0
+			if lv >= 5:
+				hit_brk = true
+				dmg *= 1.15
+		"cav":
+			move_speed *= 1.1
+			if lv >= 4:
+				max_hp *= 1.1
+				dmg *= 1.15
+			if lv >= 5:
+				move_speed *= 1.1
+				charge_mult = 1.5
 
 
 # 玩家换上行囊里的某件兵器
@@ -376,6 +468,31 @@ func _physics_process(delta: float) -> void:
 		if death_t > 14.0:
 			queue_free()
 		return
+	if (Engine.get_physics_frames() + lod_id) % 20 == 0:      # 影子分级：离得远的只投身体的影子，再远不投
+		var sl := 0
+		var sd2 := position.distance_squared_to(Sfx.listener)
+		if not is_player:
+			if battle.crowded:
+				sl = 0 if sd2 < 20.0 else (1 if sd2 < 1225.0 else 2)      # 混战时八米内能挤一百多人，全投影的圈子得很小
+			else:
+				sl = 0 if sd2 < 900.0 else 1
+		if sl != shadow_lv:
+			shadow_lv = sl
+			model.set_shadow_lod(sl)
+	# 人特别多时，离你十米开外的兵隔一帧才算一次（一次算两帧的量）：想事、挤人、挪步都省一半；
+	# 二十米开外又不在镜头里的，四帧算一次
+	sim_k = 1
+	off_cam = false
+	if battle.sim_lod and not is_player and link_t < 0.0 and jump_y <= 0.0 and jump_v <= 0.0:
+		var sd := position.distance_squared_to(Sfx.listener)
+		if sd > 100.0:
+			var to: Vector3 = position - battle.cam_pos
+			var fw: Vector3 = battle.cam_fwd
+			off_cam = to.dot(fw) < to.length() * 0.45
+			sim_k = 4 if (off_cam and sd > 400.0) else 2
+			if (Engine.get_physics_frames() + lod_id) % sim_k != 0:
+				return
+			delta *= sim_k
 	if link_t >= 0.0:
 		link_t += delta
 		var lk := minf(1.0, link_t / link_dur)
@@ -435,12 +552,39 @@ func _physics_process(delta: float) -> void:
 				side_dir = Vector3(want, 0, 0) if absf(desired.z) > absf(desired.x) else Vector3(0, 0, 1.0 if randf() < 0.5 else -1.0)
 		else:
 			stuck_t = 0.0
+	# 城外（门前、桥头、瓮城里）迎头顶住走不动：各往自己的右前方让一步，错开身位
+	if battle.siege and zone == 0 and attack_t < 0.0 and not (is_player and not Game.autopilot):
+		if side_t > 0.0:
+			side_t -= delta
+			desired = side_dir * move_speed
+		elif desired.length() > 1.0 and get_real_velocity().length() < 0.5:
+			stuck_t += delta
+			if stuck_t > 0.5:
+				stuck_t = 0.0
+				side_t = 0.55
+				var dn := desired.normalized()
+				side_dir = (Vector3(-dn.z, 0, dn.x) * 0.8 + dn * 0.6).normalized()
+		else:
+			stuck_t = 0.0
+	# 被挤进门洞、其实要去别处（云梯、城外）的人：别顶着门洞的侧壁横走，先退出门洞再说
+	if battle.siege and zone == 0 and not yard and position.z < -46.4 and position.z > -55.4 and desired.z > -1.0 \
+			and absf(position.x) < GX + 0.3 and absf(desired.x) > 1.0 and not (is_player and not Game.autopilot):
+		var out := Vector3(clampf(position.x, -GX + 0.7, GX - 0.7), 0, -45.0) - position
+		out.y = 0
+		desired = out.normalized() * desired.length()
 	if mounted:
 		desired = _horse_move(desired, delta)
 	kb = kb.move_toward(Vector3.ZERO, delta * 32.0)
 	velocity = desired + kb
 	velocity.y = 0
-	move_and_slide()
+	if jump_y <= 0.3:
+		velocity = battle.crowd_block(self, velocity, delta)
+	if sim_k > 1:
+		velocity *= sim_k
+		move_and_slide()
+		velocity /= sim_k
+	else:
+		move_and_slide()
 	if zone != 1:
 		base_y = battle.ground_y(position.x, position.z)      # 脚下的地势
 	if jump_y > 0.0 or jump_v > 0.0:      # 跃在半空：不被人挡，落地再算
@@ -450,16 +594,25 @@ func _physics_process(delta: float) -> void:
 			jump_y = 0.0
 			jump_v = 0.0
 		var air := jump_y > 0.3
-		collision_layer = 0 if air else 1
+		collision_layer = 0 if air else 4
 		collision_mask = 2 if air else 3
-	position.y = base_y + jump_y
+	# 位置先在局部变量里改完再一次写回：每写一次都要把身上几十个部件的位置标记一遍
+	var np := position
+	np.y = base_y + jump_y
 	if battle.siege:
-		position.x = clampf(position.x, -68, 68)
+		np.x = clampf(np.x, -88, 88)
+		if np != position:
+			position = np
 		battle.constrain(self)
+		np = position
 	elif not fleeing:
-		position.x = clampf(position.x, -battle.x_lim, battle.x_lim)
-		position.z = clampf(position.z, battle.z_min, battle.z_max)
-	if not mounted:
+		np.x = clampf(np.x, -battle.x_lim, battle.x_lim)
+		np.z = clampf(np.z, battle.z_min, battle.z_max)
+	if not battle.trees.is_empty() and zone == 0:      # 树干挡人；跳也跳不过去
+		np = battle.tree_push(np, 0.75 if mounted else 0.35, 1.0 if get_instance_id() % 2 == 0 else -1.0)
+	if np != position:
+		position = np
+	if not mounted and absf(angle_difference(rotation.y, face_yaw)) > 0.002:
 		rotation.y = lerp_angle(rotation.y, face_yaw, minf(1.0, delta * 12.0))
 	if mounted:
 		bump_t -= delta
@@ -474,9 +627,23 @@ func _physics_process(delta: float) -> void:
 	var anim := cur_move if attack_t >= 0.0 else ""
 	# 离玩家远的人每三帧才摆一次姿势，人多时省不少开销
 	var d2 := position.distance_squared_to(Sfx.listener)
-	var lod := 1 if (is_player or d2 < 400.0) else (2 if d2 < 1600.0 else (3 if not battle.crowded else 5))
+	var lod := 1
+	if not is_player:
+		if battle.crowded:      # 人多：近处才逐帧摆，镜头背后的最稀
+			lod = 1 if d2 < 81.0 else (2 if d2 < 324.0 else (3 if d2 < 1225.0 else 5))
+			if d2 > 25.0:      # 不在镜头里的（背后、两侧）最稀：混战时你身边大半的人其实不在画面里
+				var to: Vector3 = position - battle.cam_pos
+				var fw: Vector3 = battle.cam_fwd
+				if to.dot(fw) < to.length() * 0.45:
+					lod = 6
+		else:
+			lod = 1 if d2 < 400.0 else (2 if d2 < 1600.0 else 3)
+	if sim_k > 1:      # 隔帧算的兵：动作的间隔取整倍数，时间按实际隔了几帧补；看不见的每半秒才摆一次
+		if off_cam:
+			lod = 20
+		lod = ((lod + sim_k - 1) / sim_k) * sim_k
 	if lod == 1 or (Engine.get_physics_frames() + lod_id) % lod == 0:
-		model.animate(delta * lod, desired.length(), anim, attack_t / swing if attack_t >= 0.0 else 0.0, windup / swing, blocking)
+		model.animate(delta / sim_k * lod, desired.length(), anim, attack_t / swing if attack_t >= 0.0 else 0.0, windup / swing, blocking)
 
 
 # 马不是人：起步、收缰都要时间，跑得越快越转不过弯；想掉头得兜个圈子。
@@ -575,14 +742,16 @@ func _ai(delta: float) -> Vector3:
 		face(d)
 		blocking = false
 		flee_t += delta
-		if absf(position.z) > battle.z_max + 16.0 or ((battle.siege or battle.palace) and flee_t > 3.0):   # 逃出战场：隐藏但仍算幸存
+		if absf(position.z) > battle.z_max + (5.0 if battle.naval else 16.0) or ((battle.siege or battle.palace) and flee_t > 3.0):   # 逃出战场：隐藏但仍算幸存
 			visible = false
 			set_physics_process(false)
 		return d * move_speed * 1.35
 	think -= delta
 	if think <= 0.0:
 		think = randf_range(0.35, 0.6)
-		target = battle.nearest_enemy(self)
+		if not (los_hold > 0.0 and target != null and is_instance_valid(target) and not target.dead):
+			target = battle.nearest_enemy(self)
+			los_cd = 0.0
 	var has_t: bool = target != null and is_instance_valid(target) and not target.dead
 	var td := INF
 	if has_t:
@@ -617,10 +786,32 @@ func _ai(delta: float) -> Vector3:
 		mv_to = battle.moat_route(position, target.position) - position
 		mv_to.y = 0
 	if is_ranged():
-		if td <= (36.0 if zone == 1 else 27.0) + shot_range:
-			if cd <= 0.0 and attack_t < 0.0:
-				start_attack("shoot")
-			return Vector3.ZERO
+		var srange := (36.0 if zone == 1 else 27.0) + shot_range
+		los_hold -= delta
+		if td <= srange:
+			# 放箭前先看箭路：被墙、屋、树干挡着就不白射——换个射得着的，没有就挪个位置
+			los_cd -= delta
+			if los_cd <= 0.0 and attack_t < 0.0:
+				los_cd = randf_range(0.35, 0.55)
+				los_block = battle.archer_los and battle.shot_blocked(self, target)
+				if los_block:
+					var alt = battle.clear_target(self, srange)
+					if alt != null:
+						target = alt
+						los_block = false
+						los_hold = 2.5
+						face(target.position - position)
+			if not los_block:
+				if cd <= 0.0 and attack_t < 0.0:
+					start_attack("shoot")
+				return Vector3.ZERO
+			if attack_t >= 0.0 or zone == 1:
+				return Vector3.ZERO
+			if battle.siege:
+				return _siege_move() if target.zone != zone else mv_to.normalized() * move_speed
+			# 野地里：斜着往前绕，让开挡路的树
+			return mv_to.normalized().rotated(Vector3.UP, 0.95 if get_instance_id() % 2 == 0 else -0.95) * move_speed
+		los_block = false
 		return mv_to.normalized() * move_speed
 	# 刀盾兵见对手起手，有几分机会举盾
 	if td < 4.5 and block_cd <= 0.0 and attack_t < 0.0 and stagger_t <= 0.0 \
@@ -674,7 +865,9 @@ func _goto(p: Vector3, sp := 1.0) -> Vector3:
 # 进城门：城外先奔门前（认桥），进了门洞就照直走
 func _gate_in(sp := 1.0) -> Vector3:
 	if position.z > -44.4:
-		return _goto(Vector3(siege_x, 0, -45.2), sp)
+		if absf(position.x) > GX + 2.5 and absf(position.x) < GX + 9.4 and position.z < -43.2:      # 贴在门阙墩台跟前：先让出墩台外沿，别顶着墩台横蹭
+			return _goto_raw(Vector3(signf(position.x) * (GX + 1.9), 0, -43.6), sp)
+		return _goto(Vector3(clampf(position.x, -GX + 0.7, GX - 0.7), 0, -45.2), sp)
 	return _goto_raw(battle.gate_path(position, siege_x, true), sp)
 
 
@@ -706,7 +899,7 @@ func _siege_move() -> Vector3:
 		return Vector3.ZERO
 	if zone == 2:
 		if team == 0:
-			return _goto(Vector3(siege_x * 2.0, 0, -106.0))
+			return _goto(Vector3(siege_x * 1.8, 0, bt.CITY_Z + 15.0))
 		if bt.breached() and bt.enemy_in_zone(team, 0) and not bt.enemy_in_zone(team, 2) and not bt.enemy_in_zone(team, 1):
 			return _goto_raw(bt.gate_path(position, siege_x, false))
 		# 城门关着出不去：后援顺马道上城头，别在街上干站着
@@ -779,9 +972,9 @@ func _player_input() -> Vector3:
 	ride_in = Vector2(clampf(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)) + js.x, -1.0, 1.0),
 		clampf(float(Input.is_physical_key_pressed(KEY_W)) - float(Input.is_physical_key_pressed(KEY_S)) - js.y, -1.0, 1.0))
 	var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
-	var want_block := (captured and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) \
+	var want_block := (captured and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) or Input.is_physical_key_pressed(KEY_K) \
 		or Game.joy_trigger(JOY_AXIS_TRIGGER_LEFT) or Game.joy_btn([JOY_BUTTON_LEFT_SHOULDER])
-	var want_attack := (captured and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)) \
+	var want_attack := (captured and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)) or Input.is_physical_key_pressed(KEY_J) \
 		or Game.joy_trigger(JOY_AXIS_TRIGGER_RIGHT) or Game.joy_btn([JOY_BUTTON_RIGHT_SHOULDER])
 	if want_block and attack_t >= 0.0 and not hit_done:      # 蓄势时按格挡：收招（虚晃）
 		attack_t = -1.0
@@ -906,7 +1099,7 @@ func _do_hit() -> void:
 		holding = false
 	var brk: bool = move.has("brk") or hit_brk
 	# 攻方在城门前出手：砍门
-	if battle.siege and team == 0 and zone == 0 and absf(position.x) < 5.0 and forward().z < -0.3:
+	if battle.siege and team == 0 and zone == 0 and absf(position.x) < GX + 1.9 and forward().z < -0.3:
 		var gpw: float = power * (1.0 + Game.sk("engineer") * 0.1) if team == battle.pteam else power
 		if not battle.gate_open and position.z < -43.0 and position.z > -47.5:
 			battle.hit_gate(gpw)
@@ -1046,6 +1239,9 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 			hp_quad.visible = false
 		Sfx.play_at("die", position, -2.0)
 		model.die()
+		if not is_player:      # 倒下的人只留身体的影子
+			shadow_lv = 1
+			model.set_shadow_lod(1)
 		battle.on_death(self, from)
 
 
