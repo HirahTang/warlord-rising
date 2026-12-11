@@ -29,6 +29,8 @@ func _process(_d: float) -> bool:
 		else:
 			b = G.make_battle("陈留", "濮阳")
 			b.player_side = 0
+			if OS.has_environment("GENS"):      # GENS=n：攻方带 n 员将（看大军团列阵）
+				b.att_gens = G.gens.keys().filter(func(x): return str(G.gens[x].get("held", "")) == "").slice(0, int(OS.get_environment("GENS")))
 			G.pending_battle = b
 		G.last_result = null
 		node = load("res://scenes/Battle.tscn").instantiate()

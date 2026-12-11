@@ -58,6 +58,9 @@ func _process(d: float) -> bool:
 		t = 0.0
 	elif stage == 2 and t > 0.6:
 		G.gens[node.sel_gen]["gov"] = ""
+		# 主公所在兵多，别的城兵少、对面兵多：有城吃亏，也有余兵可调
+		for c in G.cities:
+			G.cities[c].troops = 3000 if c == str(G.player.city) else (30 if str(G.cities[c].f) == "player" else 800)
 		node.refresh()
 		var b := find("令其调兵")
 		check(b != null, "选中将领后有“令其调兵…”按钮")
@@ -66,37 +69,13 @@ func _process(d: float) -> bool:
 		stage = 3
 		t = 0.0
 	elif stage == 3 and t > 0.6:
-		var far := ""
-		for c in G.faction_cities("player"):
-			if G.post_eta(str(G.player.city), c) == 2:
-				far = c
-		check(node.mode == "post" and node.list_win == null, "窗口收起，回到大地图选城")
-		check(node.map.targets.has(far) and node.map.targets.size() == 3, "地图上亮出可去的城（%s）" % str(node.map.targets))
-		check(node.hint_lbl.text.contains("余兵"), "提示里讲了调兵的规矩")
-		root.get_viewport().get_texture().get_image().save_png(OS.get_environment("SHOT"))
-		var foe := ""
-		for c in G.cities:
-			if str(G.cities[c].f) != "player":
-				foe = c
-				break
-		node.map.city_clicked.emit(foe)
-		check(node.mode == "post", "点别家的城不生效，仍在选城")
-		node.map.city_clicked.emit(far)
-		stage = 4
-		t = 0.0
-		set_meta("far", far)
-	elif stage == 4 and t > 0.6:
 		var ok := false
 		for x in G.my_gens():
-			if G.gens[x].has("convoy") and str(G.gens[x].convoy.to) == str(get_meta("far")):
+			if G.gens[x].has("convoy"):
 				ok = true
-		check(ok and node.mode == "court" and node.list_win != null, "在地图上点城后将领领命调兵，回到将领面板")
+		check(ok and node.mode == "court" and node.list_win != null, "一按就领命调兵，不用选城，仍在将领面板")
 		check(find("停止调兵") != null and find("调兵→") != null, "面板上显示调兵去向，并有“停止调兵”按钮")
 		root.get_viewport().get_texture().get_image().save_png(OS.get_environment("SHOT").replace(".png", "2.png"))
-		G.cities[str(G.player.city)].troops = 600
-		for x in G.my_gens():
-			if G.gens[x].has("convoy"):
-				G._convoy_plan(x)
 		node._set_mode("")
 		G.leave_city()
 		G.advance(1.2)

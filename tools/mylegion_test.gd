@@ -116,6 +116,21 @@ func _process(_d: float) -> bool:
 	G.autopilot = true
 	check(loaded, "读档成功")
 	check(G.my_legions().size() == n0 and (n0 == 0 or not G.legion_of(a).is_empty()), "存读档后军团还在（%d）" % n0)
+	# 军团不限将领数：把麾下能编的都编进去
+	if n0 > 0:
+		var big: Dictionary = G.my_legions()[0]
+		var others: Array = G.faction_cities("player")
+		for i in 7:      # 人不够就添几员
+			var nm := "测试将%d" % i
+			G.gens[nm] = G.gens[a].duplicate(true)
+			G.gens[nm].erase("road")
+			G.gens[nm]["gov"] = ""
+			G.gens[nm].city = others[0]
+		var joined := 0
+		for g in G.my_gens():
+			if G.legion_of(g).is_empty() and not G.is_gov_gen(g) and G.act_legion_join(g, int(big.id)) == "":
+				joined += 1
+		check(big.gens.size() >= 8 and joined >= 7, "一个军团编进 %d 员将，不再有满编一说" % big.gens.size())
 	print("FAILS ", fails)
 	quit(fails)
 	return true

@@ -1737,7 +1737,9 @@ func _spawn_all() -> void:
 			var g = Game.gens.get(gl[i], null)
 			var war := int(g.war) if g != null else Game.comp_war(str(gl[i]))
 			var gcoat := str(Game.item(str(DB.GENERAL_HORSES.get(gl[i], ""))).get("col", ""))
-			_add_unit(team, "general", Vector3((i - (gl.size() - 1) / 2.0) * 6.0, 0, z0 - back * 2.0), gl[i], war, _general_weapon(gl[i]), (war >= 80 or gcoat != "") and not palace, gcoat)
+			var grow := i / 8      # 将多了分排站，一排八员
+			var gin := mini(8, gl.size() - grow * 8)
+			_add_unit(team, "general", Vector3((i % 8 - (gin - 1) / 2.0) * 6.0, 0, z0 - back * (2.0 - grow * 4.0)), gl[i], war, _general_weapon(gl[i]), (war >= 80 or gcoat != "") and not palace, gcoat)
 			gens_alive[team] += 1
 			had_gens[team] = true
 		var soldier_kind := "bandit" if (b.type == "bandit" and team == 0) else "soldier"

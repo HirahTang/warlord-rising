@@ -1,5 +1,5 @@
 extends SceneTree
-# 全图推演：各家城数随年份的变化。 godot --headless --path . -s tools/world_sim.gd -- 剧本 [年数]   （LEGIONS=0 关掉军团作对照）
+# 全图推演：各家城数随年份的变化。 godot --headless --path . -s tools/world_sim.gd -- 剧本 [年数]   （LEGIONS=0 关掉军团作对照；GROW=0 别国军团固定三员）
 func _process(_d: float) -> bool:
 	var G = root.get_node("Game")
 	root.get_node("Lang").lang = "zh"
@@ -10,6 +10,7 @@ func _process(_d: float) -> bool:
 	var years: int = int(args[1]) if args.size() > 1 else 30
 	G.new_game(sid)
 	G.ai_legions = OS.get_environment("LEGIONS") != "0"
+	G.legion_grow = OS.get_environment("GROW") != "0"      # GROW=0：别国军团固定三员，作对照
 	if OS.has_environment("LMAX"):
 		G.legion_max = int(OS.get_environment("LMAX"))
 	var start := {}
@@ -58,9 +59,14 @@ func _process(_d: float) -> bool:
 			var fs: Array = G.other_factions().filter(func(f): return not G.faction_cities(f).is_empty())
 			fs.sort_custom(func(a, b): return G.faction_cities(a).size() > G.faction_cities(b).size())
 			var lg := 0
+			var lgens := 0
+			var lbig := 0
 			var wars := 0
 			for f in fs:
 				lg += G.legions(f).size()
+				for x in G.legions(f):
+					lgens += x.gens.size()
+					lbig = maxi(lbig, x.gens.size())
 				wars += G.wars_of(f).size()
 			var tr: Array = []
 			for f in track:
@@ -68,6 +74,6 @@ func _process(_d: float) -> bool:
 			var top: Array = []
 			for f in fs.slice(0, 4):
 				top.append("%s %d城%d兵" % [G.fname(f), G.faction_cities(f).size(), G.realm_troops(f)])
-			print("%2d年 %3d家 战事%3d 军团%3d | 开局前六：%s | 现前四：%s" % [m / 12, fs.size(), wars / 2, lg, "，".join(tr), "；".join(top)])
+			print("%2d年 %3d家 战事%3d 军团%3d（均 %.1f 将，最大 %d）| 开局前六：%s | 现前四：%s" % [m / 12, fs.size(), wars / 2, lg, lgens / float(maxi(1, lg)), lbig, "，".join(tr), "；".join(top)])
 	quit()
 	return true

@@ -590,9 +590,6 @@ func refresh() -> void:
 						rows.append([eta, n])
 			rows.sort_custom(func(a, b): return a[0] < b[0])
 			hint_lbl.text = Lang.fix(Lang.t("在地图上点你的一座城（亮圈的），令%s前往%s。\n%s现于%s，带着部曲沿己方城池在地图上行军，到了自动上任；路上可能被敌军、山贼截击。可拖动、缩放地图。") % [sel_gen, Lang.t("就任太守") if gm else Lang.t("驻守"), sel_gen, at])
-			if post_mode == "convoy":
-				rows = rows.filter(func(r): return Game.convoy_front(r[1])) + rows.filter(func(r): return not Game.convoy_front(r[1]))      # 前线的城排前面
-				hint_lbl.text = Lang.fix(Lang.t("在地图上点你的一座城（亮圈的），%s就把内地的余兵一趟趟带到这里。\n只抽不挨着交战之敌的城：四面都是自家城的留两成，挨着别家的留四成，其余带走；队伍在地图上行军，路上可能被敌军、山贼截击。目的地屯到容量两倍为止，下令停止之前一直跑。") % sel_gen)
 			if rows.size() > 6:
 				hint_lbl.text += Lang.fix(Lang.t("\n下面只列最近的 6 座，其余 %d 座请在地图上点。") % (rows.size() - 6))
 			_btn(Lang.t("取消　（Esc）"), func(): _set_mode("court"))      # 放最上面：城多时列表会顶出屏幕
@@ -716,8 +713,11 @@ func _build_court() -> void:
 	for g in mine:
 		var loy := int(Game.gens[g].get("loy", 50))
 		var where := ("★" + str(Game.gens[g].gov) + (Lang.t("·进取") if Game.gens[g].get("agg", false) else "")) if Game.is_gov_gen(g) else (Lang.t("随驾") if Game.is_follower(g) else str(Game.gens[g].city))
-		if Game.gens[g].has("convoy"):
-			where = Lang.t("调兵") + "→" + str(Game.gens[g].convoy.to)
+		if Game.gens[g].has("tax"):
+			var tp = Game.road_party(g)
+			where = Lang.t("收税") + ("→" + str(tp.vill) if tp != null and str(tp.get("vill", "")) != "" else "·" + str(Game.gens[g].city))
+		elif Game.gens[g].has("convoy"):
+			where = Lang.t("调兵") + (("→" + str(Game.gens[g].convoy.to)) if str(Game.gens[g].convoy.to) != "" else Lang.t("·待命"))
 		elif Game.gens[g].has("post"):
 			where = str(Game.gens[g].city) + "→" + str(Game.gens[g].post.to)
 		elif not Game.legion_of(g).is_empty():
@@ -767,13 +767,15 @@ func _build_court() -> void:
 						_set_mode("post"), not Game.legion_bases().is_empty() and Game.my_legions().size() < Game.legion_cap(Game.faction_cities("player").size()))
 					for l2 in Game.my_legions().slice(0, 3):
 						var l2id := int(l2.id)
-						_sel_btn(Lang.t("编入%s　（驻%s，讨%s）") % [Game.legion_name(l2), str(l2.base), Game.fname(str(l2.foe))], func(): _court_keep(Game.act_legion_join(g, l2id)), l2.gens.size() < Game.LEGION_SIZE)
+						_sel_btn(Lang.t("编入%s　（驻%s，讨%s）") % [Game.legion_name(l2), str(l2.base), Game.fname(str(l2.foe))], func(): _court_keep(Game.act_legion_join(g, l2id)))
+					if Game.gens[g].has("tax"):
+						_sel_btn(Lang.t("停止代收村税"), func(): _court_keep(Game.act_taxman_stop(g)))
+					else:
+						_sel_btn(Lang.t("令其代收村税：收上来的你八他二"), func(): _court_keep(Game.act_taxman(g)))
 					if Game.gens[g].has("convoy"):
 						_sel_btn(Lang.t("停止调兵　（带着的兵就地入城）"), func(): _court_keep(Game.act_convoy_stop(g)))
 					else:
-						_sel_btn(Lang.t("令其调兵：把内地余兵陆续带往某城…"), func():
-							post_mode = "convoy"
-							_set_mode("post"))
+						_sel_btn(Lang.t("令其调兵：自行把内地余兵送往兵力吃亏的边城"), func(): _court_keep(Game.act_convoy(g)))
 				if not Game.with_me(g) or Game.is_posted(g):
 					_sel_btn(Lang.t("已奉召，正在赶来") if Game.gens[g].get("summon", false) else Lang.t("召到身边"), func(): _court_keep(Game.act_summon(g)), not Game.gens[g].get("summon", false))
 		else:
@@ -1142,8 +1144,10 @@ func _gift_one(g: String) -> void:
 
 
 func _gift_many(list: Array) -> void:
+	Game.set_block_signals(true)      # 一人一刷新的话，几百员将就是几百次整页重建，会把程序撑崩
 	for g in list:
 		Game.act_gift(g)
+	Game.set_block_signals(false)
 	keep_scroll = -2
 	_court("")
 
@@ -1835,6 +1839,9 @@ func _talk(p: Dictionary) -> void:
 		if not mine:
 			hit[0] = Lang.t("劫了这支商队！　（坏了与%s的交情）") % fn
 			ch.append(hit)
+	elif p.kind == "convoy" and str(p.get("tag", "")) == "tax":
+		var tg := str(p.gens[0])
+		txt = Lang.t("【%s】\n\n%s带着 %d 名部曲替你收村税，%s，身上带着 %d 金。\n\n“主公放心，账目分毫不差：八成上缴，两成是末将的辛苦钱。”") % [who, tg, int(p.men), (Lang.t("正去%s") % str(p.vill)) if str(p.get("vill", "")) != "" else (Lang.t("正回%s") % str(p.home)), int(Game.gens[tg].tax.bag)]
 	elif p.kind == "convoy":
 		var cg := str(p.gens[0])
 		txt = Lang.t("【%s】\n\n%s带着 %d 人（其中调往前线的 %d 人），正经%s去【%s】。\n\n“主公放心，末将路上自会小心。”") % [who, cg, int(p.men), Game.road_load(p), str(p.hop), str(p.to)]
@@ -1921,10 +1928,6 @@ func _on_city(c: String) -> void:
 				legion_base = c
 				post_mode = "legion2"
 				refresh()
-			return
-		if post_mode == "convoy":
-			mode = "court"
-			_court_keep(Game.act_convoy(sel_gen, c))
 			return
 		var pm := post_mode == "gov"
 		mode = "court"

@@ -184,6 +184,8 @@ func label(p: Dictionary) -> String:
 		return Lang.t("%s商队") % Game.fname(str(p.f))
 	if p.kind == "convoy":
 		var cg := str(p.gens[0])
+		if str(p.get("tag", "")) == "tax":
+			return Lang.t("%s·收税队") % cg
 		return (Lang.t("%s·调兵队") if Game.road_load(p) > 0 else Lang.t("%s一行")) % cg
 	if p.kind == "army":
 		if str(p.get("legion_name", "")) != "":
@@ -307,7 +309,7 @@ func move_player(dir: Vector2, days: float) -> bool:
 	var step := Vector2(d.x, -d.y / 1.18) * player_speed() * days
 	var to := from + step
 	to.x = clampf(to.x, -16.5, 139.5)
-	to.y = clampf(to.y, 8.5, 57.5)
+	to.y = clampf(to.y, 6.2, 57.5)      # 南到斯里兰卡南端的村子
 	Game.player["pos"] = [to.x, to.y]
 	return true
 
@@ -421,12 +423,15 @@ func _march(p: Dictionary, st: float) -> void:
 
 # 你麾下调兵、赴任的队伍：沿己方城池一城一城地走；路上碰着敌军、山贼就得打一场
 func _convoy_run(p: Dictionary, st: float) -> void:
-	var hop := str(p.hop)
-	if not Game.cities.has(hop) or str(Game.cities[hop].f) != "player":
-		Game.road_blocked(p)
-		return
-	if _toward(p, city_pos(hop), 1.0, st, false) and pos_of(p).distance_to(city_pos(hop)) < 0.12:
-		Game.road_reached(p)
+	if str(p.get("tag", "")) == "tax":      # 收税的：不走城，直奔村子
+		Game.taxman_run(p, st)
+	else:
+		var hop := str(p.hop)
+		if not Game.cities.has(hop) or str(Game.cities[hop].f) != "player":
+			Game.road_blocked(p)
+			return
+		if _toward(p, city_pos(hop), 1.0, st, false) and pos_of(p).distance_to(city_pos(hop)) < 0.12:
+			Game.road_reached(p)
 	if not parties.has(p):
 		return
 	for o in parties:

@@ -289,7 +289,7 @@ func zoom_by(k: float) -> void:
 
 func _update_cam() -> void:
 	focus.x = clampf(focus.x, -15.0, 139.0)
-	focus.y = clampf(focus.y, 9.0, 57.0)
+	focus.y = clampf(focus.y, 6.8, 57.0)
 	var t := pos3(focus.x, focus.y, maxf(0.0, height(focus.x, focus.y)) * 0.5)
 	cam.position = t + Vector3(0, sin(PITCH), cos(PITCH)) * dist
 	cam.look_at(t)

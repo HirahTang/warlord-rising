@@ -1,5 +1,5 @@
 extends SceneTree
-# 君主指定将领把内地余兵陆续调往一座城： godot --headless --path . -s tools/convoy_test.gd
+# 君主指定将领调兵：将领自己挑兵力吃亏的边城，把内地余兵陆续送去： godot --headless --path . -s tools/convoy_test.gd
 var fails := 0
 func check(ok: bool, what: String) -> void:
 	print("  ok   " if ok else "  FAIL ", what)
@@ -51,7 +51,14 @@ func _process(_d: float) -> bool:
 	var inner: Array = [home] + ring1
 	for c in inner:
 		G.cities[c].troops = 400
+	for c in ring2:      # 别的边城都兵多将广，只有 dest 吃亏
+		G.cities[c].troops = 9000
 	G.cities[dest].troops = 100
+	var foe_city := ""
+	for n in G.adj[dest]:
+		if str(G.cities[n].f) == foe:
+			foe_city = n
+			G.cities[n].troops = 600
 	var a: String = G.my_gens()[0]
 	var b: String = G.my_gens()[1]
 	for g in [a, b]:
@@ -71,14 +78,18 @@ func _process(_d: float) -> bool:
 	var run := func(days: float) -> void:      # 地图上走 days 天，逢 30 天做一次将领月结
 		var acc := 0.0
 		while acc < days:
+			for x in W.parties.filter(func(q): return q.kind == "bandit" or q.kind == "patrol"):      # 野外随机冒出来的山贼、巡逻队不算在这几项里
+				W.remove(x)
 			W.step(0.5)
 			acc += 0.5
 			if fmod(acc, 30.0) < 0.25:
 				G._free_gens_month()
 	print("主公在 ", home, " 内地 ", inner.size(), " 城，目的地 ", dest, "（容量 ", int(G.cities[dest].cap), "，邻敌 ", G.fname(foe), "），距 ", G.post_eta(home, dest), " 站；总兵 ", t0)
 	check(G.convoy_front(dest) and not G.convoy_front(home), "目的地算前线，主公所在算内地")
-	check(G.convoy_spare(home, dest) == 400 - G.convoy_keep(home) and G.convoy_spare(dest, dest) == 0, "内地可抽 %d（留 %d），前线不抽" % [G.convoy_spare(home, dest), G.convoy_keep(home)])
-	check(G.act_convoy(a, dest) == "" and G.gens[a].has("convoy") and G.is_posted(a) and not G.is_follower(a), "下令%s调兵往%s：已领命，不再随驾" % [a, dest])
+	check(G.convoy_spare(home, dest) == 400 - G.convoy_keep(home) and G.convoy_spare(dest, dest) == 0, "内地可抽 %d（留 %d），缺兵的城自己不抽" % [G.convoy_spare(home, dest), G.convoy_keep(home)])
+	check(G.convoy_foe(dest) >= 600 and G.convoy_need(dest) > 0 and G.convoy_need(home) == 0, "%s对面压着 %d，缺 %d；内地不缺" % [dest, G.convoy_foe(dest), G.convoy_need(dest)])
+	check(G.act_convoy(a) == "" and G.gens[a].has("convoy") and G.is_posted(a) and not G.is_follower(a), "下令%s调兵：已领命，不再随驾" % a)
+	check(str(G.gens[a].convoy.to) == dest, "他自己挑了兵力吃亏的%s" % dest)
 	var d0 := int(G.cities[dest].troops)
 	var cv: Dictionary = G.gens[a].convoy
 	var pa = G.road_party(a)
@@ -94,14 +105,34 @@ func _process(_d: float) -> bool:
 	check(total.call() == t0, "总数仍不变")
 	run.call(240.0)
 	print("    又八个月：", G.convoy_text(a), "　目的地 ", int(G.cities[dest].troops))
-	check(int(G.cities[dest].troops) <= int(G.cities[dest].cap) * 2, "目的地不超过容量两倍（%d ≤ %d）" % [int(G.cities[dest].troops), int(G.cities[dest].cap) * 2])
+	var lim: int = maxi(int(G.cities[dest].cap) * 2, mini(G.convoy_foe(dest) * 6 / 5, int(G.cities[dest].cap) * 3))
+	check(int(G.cities[dest].troops) <= lim and int(G.cities[dest].troops) >= G.convoy_foe(dest), "目的地补到压得住对面，又不超上限（对面 %d ≤ 守军 %d ≤ %d）" % [G.convoy_foe(dest), int(G.cities[dest].troops), lim])
 	var drained := true
 	for c in inner:
 		if int(G.cities[c].troops) < G.convoy_keep(c):
 			drained = false
 	check(drained, "内地各城都没被抽到留守线以下")
-	check(cv.get("idle", false) and int(cv.men) == 0 and G.road_party(a) == null, "没兵可调或屯满后进城待命，地图上不留队伍")
+	check(G.convoy_need(dest) == 0, "目的地补够了（守军 %d，对面 %d，容量两倍 %d）" % [int(G.cities[dest].troops), G.convoy_foe(dest), int(G.cities[dest].cap) * 2])
 	check(total.call() == t0, "总数仍不变")
+	check(cv.get("idle", false) and int(cv.men) == 0 and G.road_party(a) == null, "边城不缺兵后进城待命，地图上不留队伍")
+	print("    ", G.convoy_text(a))
+	# 另一座边城吃紧了：不用下令，自己转去那边
+	var other := ""
+	for c in ring2:
+		if c != dest and G.post_eta(home, c) > 0:
+			other = c
+	if other != "":
+		for c in inner:
+			G.cities[c].troops = 400
+		G.cities[other].troops = 20
+		var o0: int = G.convoy_foe(other)
+		for n in G.adj[other]:
+			if str(G.cities[n].f) != "player" and G.factions.has(str(G.cities[n].f)):
+				G.cities[n].troops = 800
+		run.call(90.0)
+		check(int(G.cities[other].troops) > 20, "%s吃紧（对面 %d → %d），他自己转去增援：守军 20 → %d" % [other, o0, G.convoy_foe(other), int(G.cities[other].troops)])
+		G.cities[other].troops = 9000
+		run.call(60.0)
 	# 内地又有了余兵：自动再跑
 	G.cities[dest].troops = 100
 	G.cities[home].troops = 500
@@ -128,7 +159,7 @@ func _process(_d: float) -> bool:
 	G.cities[dest].troops = 100
 	G.gens[a].city = home
 	G.gens[a]["men"] = 50
-	G.act_convoy(a, dest)
+	G.act_convoy(a)
 	pa = G.road_party(a)
 	W.step(0.5)
 	var load0: int = G.road_load(pa)
@@ -162,12 +193,12 @@ func _process(_d: float) -> bool:
 	G.act_convoy_stop(a)
 	# 太守、军团中人不能派
 	G.gens[b]["gov"] = home
-	check(G.act_convoy(b, dest) != "", "太守不能派去调兵")
+	check(G.act_convoy(b) != "", "太守不能派去调兵")
 	G.gens[b]["gov"] = ""
-	check(G.act_convoy(b, dest) == "", "免职后可以")
+	check(G.act_convoy(b) == "", "免职后可以")
 	check(G.act_post(b, home, false) == "" and not G.gens[b].has("convoy"), "改派驻守，调兵的差事自动卸下")
 	# 存读档
-	G.act_convoy(b, dest)
+	G.act_convoy(b)
 	G.autopilot = false
 	G.save_game()
 	G.gens[b].erase("convoy")
@@ -180,7 +211,7 @@ func _process(_d: float) -> bool:
 	# 目的地丢了
 	G.cities[dest].f = foe
 	run.call(30.0)
-	check(not G.gens[b].has("convoy"), "目的地失守，差事作罢")
+	check(G.gens[b].has("convoy") and str(G.gens[b].convoy.to) != dest and int(G.gens[b].convoy.men) == 0, "目的地失守：差事还在，不再往那里送（现：%s）" % G.convoy_text(b))
 	print("失败 ", fails)
 	quit(1 if fails > 0 else 0)
 	return true

@@ -73,16 +73,20 @@ The map runs from Britain and North Africa to Korea and Japan, across four eras.
   Recruit officers, send them on campaigns, appoint governors who raise their
   own troops, grant villages as fiefs, move your capital.
   招揽将领、遣将出征、任命自己募兵的太守、分封村落、迁都。
-- **Legions · 军团** — as a ruler, group up to four officers into a legion based
+- **Legions · 军团** — as a ruler, group any number of officers into a legion based
   in a border city; it picks its own targets, asks you for funds, and moves its
   base forward as it conquers. The number of legions grows with your territory
-  (up to eight); rival powers field legions too. 君主可诏令至多四员将领合为军团，
+  (up to eight); rival powers field legions too. 君主可诏令任意多员将领合为军团，
   驻在边城自己找仗打，军资不够向你请饷，破城后移驻前进；军团数随疆土增加（至多八个），别国同样有军团。
-- **Troop transfers · 调兵** — order an officer to keep bringing spare troops
-  from interior cities to a city of your choice. Transfer columns and officers
+- **Troop transfers · 调兵** — order an officer to move troops and he picks
+  the outnumbered border cities himself, bringing spare men from the interior
+  trip after trip. Transfer columns and officers
   sent to a post march across the map as visible parties, and enemy armies,
-  patrols and bandits can intercept them. 指定一员将领把内地的余兵一趟趟带往某城；
+  patrols and bandits can intercept them. 指定一员将领调兵，他自己挑兵力吃亏的边城，把内地的余兵一趟趟带过去；
   调兵队和赴任的将领都在大地图上行军，会被敌军、巡逻队、山贼截击。
+- **Tax collectors · 代收村税** — send an officer to tour your villages and
+  collect the taxes; he keeps a fifth, and his party can be robbed on the road.
+  指定将领带队逐村收税，八成归你、两成归他，路上会被截。
 - **Four eras · 四个时代** — Warring States (战国), the fall of Han (汉末),
   Sui–Tang transition (隋末唐初), Five Dynasties (五代十国); each with the
   contemporary powers of Eurasia, from Rome and Parthia to the Caliphate.
