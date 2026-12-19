@@ -4,6 +4,7 @@ extends Node3D
 
 const FighterScript = preload("res://scripts/Fighter.gd")
 const HumanoidScript = preload("res://scripts/Humanoid.gd")
+const CrowdScript = preload("res://scripts/Crowd.gd")
 const FIELD_TOTAL := 480      # 场上两军合计至多这么多人；各方上场多少，按投入的总兵力分
 const PALACE_CAP := 40        # 殿内每一方一次至多上这么多人
 const FIELD_MIN := 100         # 兵再少的一方，场上也至少站这么多（人不够就全上）
@@ -115,6 +116,7 @@ var open_field := false      # 野战：场地大得多，两军隔着一段路�
 var gap := 30.0              # 两军开战时各离中线多远
 var bio := {}
 var looks := ["", ""]         # 两军的装束（文化:年代）
+var crowd = null              # 远景人群（Crowd.gd）；人少的仗没有
 var arch := {}                # 城郭样式
 var links: Array = []           # 云梯与马道：{kind, a, b, t, za, zb, up}
 var gate_hp := GATE_HP
@@ -228,6 +230,10 @@ func _ready() -> void:
 	_build_env()
 	_fx_setup()
 	_spawn_all()
+	if crowded and not palace:      # 人多：远处的步兵成批画
+		crowd = CrowdScript.new()
+		crowd.battle = self
+		world.add_child(crowd)
 	if palace:      # 外城一战的伤带进宫城，不重新回满
 		var carry: Dictionary = b.get("gen_hp", {})
 		for team in 2:
@@ -2188,19 +2194,55 @@ func nearest_enemy(f):
 	var best = null
 	var best_d := INF
 	var ranged: bool = f.is_ranged()
+	var foes: Dictionary = team_grid[1 - f.team]
+	if foes.is_empty():
+		return null
+	# 先按粗格子由近及远找三圈：找到一个、再往外的圈又不可能更近，就是他了。混战里敌人就在跟前，不必把对面几百人挨个量一遍
+	var fp: Vector3 = f.position
+	var cx := int(floor(fp.x / TGRID))
+	var cz := int(floor(fp.z / TGRID))
+	var f_zone: int = f.zone
+	for r in 5:
+		if best != null and (r - 1) * TGRID * (r - 1) * TGRID >= best_d:
+			return best
+		if r == 4:
+			break
+		for dx in range(-r, r + 1):
+			var edge := absi(dx) == r
+			var dz := -r
+			while dz <= r:
+				var cell = foes.get((cx + dx) * 4096 + cz + dz)
+				if cell != null:
+					for e in cell:
+						if e.dead:
+							continue
+						# 攻城战里只打够得着的：近战同一区域，弓箭可及相邻区域
+						if siege and e.zone != f_zone and not (ranged and absi(e.zone - f_zone) == 1):
+							continue
+						var d: float = fp.distance_squared_to(e.position)
+						if e.is_player:
+							d *= 1.3
+						if e.fleeing:      # 先打还在打的，逃的放在后头
+							d *= 4.0
+						if d < best_d:
+							best_d = d
+							best = e
+				dz += 1 if edge else maxi(1, 2 * r)      # 圈里只看最外一环
+	# 三圈之内没有定论（敌人还远，或够得着的不在跟前）：老办法，全量一遍
+	best = null
+	best_d = INF
 	for e in units[1 - f.team]:
 		if e.dead:
 			continue
-		# 攻城战里只打够得着的：近战同一区域，弓箭可及相邻区域
-		if siege and e.zone != f.zone and not (ranged and absi(e.zone - f.zone) == 1):
+		if siege and e.zone != f_zone and not (ranged and absi(e.zone - f_zone) == 1):
 			continue
-		var d: float = f.position.distance_squared_to(e.position)
+		var d2: float = fp.distance_squared_to(e.position)
 		if e.is_player:
-			d *= 1.3
-		if e.fleeing:      # 先打还在打的，逃的放在后头
-			d *= 4.0
-		if d < best_d:
-			best_d = d
+			d2 *= 1.3
+		if e.fleeing:
+			d2 *= 4.0
+		if d2 < best_d:
+			best_d = d2
 			best = e
 	return best
 
@@ -2461,6 +2503,8 @@ func _physics_process(delta: float) -> void:
 	cam_fwd = -cam.global_transform.basis.z
 	_grid_build()
 	_form_tick(delta)
+	if crowd != null:
+		crowd.tick()
 	for a in arrows.duplicate():
 		var n: Node3D = a.n
 		a.life -= delta
@@ -2520,13 +2564,24 @@ var grid := {}
 var grid_all := {}      # 所有活人（连同正在爬梯、跃起的），给箭找靶子用
 
 
+const TGRID := 8.0      # 找敌人用的粗格子
+var team_grid := [{}, {}]
+
 func _grid_build() -> void:
 	grid.clear()
 	grid_all.clear()
+	team_grid[0].clear()
+	team_grid[1].clear()
 	for t in 2:
+		var tg: Dictionary = team_grid[t]
 		for u in units[t]:
 			if u.dead:
 				continue
+			var tk := int(floor(u.position.x / TGRID)) * 4096 + int(floor(u.position.z / TGRID))
+			if tg.has(tk):
+				tg[tk].append(u)
+			else:
+				tg[tk] = [u]
 			var k := int(floor(u.position.x / GRID)) * 4096 + int(floor(u.position.z / GRID))
 			if grid_all.has(k):
 				grid_all[k].append(u)

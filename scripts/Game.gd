@@ -5505,6 +5505,14 @@ func _is_frontier(c: String) -> bool:
 
 # 每月：不是太守的将领自己拿主意——赶去随驾，或去守边，或留在原地
 func _free_gens_month() -> void:
+	_convoy_memo.clear()
+	_convoy_memo_on = true
+	_free_gens_each()
+	_convoy_memo_on = false
+	_convoy_memo.clear()
+
+
+func _free_gens_each() -> void:
 	for g in my_gens():
 		if is_gov_gen(g):
 			if not cities.has(gens[g].gov) or cities[gens[g].gov].f != "player":
@@ -5584,11 +5592,23 @@ const CONVOY_MIN := 20      # 少于这些不值得跑一趟
 
 # 这座城挨着交战之敌，或有敌军正扑过来：是前线，兵不外调
 func convoy_front(c: String) -> bool:
+	if _convoy_memo_on:
+		var k := "f:" + c
+		if not _convoy_memo.has(k):
+			_convoy_memo[k] = not legion_foes(c).is_empty() or city_threat(c) > 0
+		return _convoy_memo[k]
 	return not legion_foes(c).is_empty() or city_threat(c) > 0
+
+
+# 月初几十员调兵的将领挨个盘算时，对面的兵力（别家的城、路上的敌军）是不变的：算一遍记下来，不必每人每城都把地图上的队伍数一遍
+var _convoy_memo := {}
+var _convoy_memo_on := false
 
 
 # 边城对面压着多少兵：挨着的别家城里最强的一座（交战的全算，没开战的算一半），加上正朝这里来的敌军
 func convoy_foe(c: String) -> int:
+	if _convoy_memo_on and _convoy_memo.has(c):
+		return _convoy_memo[c]
 	var w := 0.0
 	for n in adj[c]:
 		var o := str(cities[n].f)
@@ -5598,6 +5618,8 @@ func convoy_foe(c: String) -> int:
 	for p in World.parties:
 		if p.kind == "army" and str(p.b.get("to", "")) == c and str(p.f) != "player":
 			w += float(p.men)
+	if _convoy_memo_on:
+		_convoy_memo[c] = int(w)
 	return int(w)
 
 
@@ -5631,6 +5653,15 @@ func convoy_need(c: String, skip := "") -> int:
 
 # 调兵时这座城自己要留多少：四面都是自家城留两成（按容量算）；挨着别家的留四成，且不少于对面兵力的一倍二
 func convoy_keep(c: String) -> int:
+	if _convoy_memo_on:
+		var k := "k:" + c
+		if not _convoy_memo.has(k):
+			_convoy_memo[k] = _convoy_keep(c)
+		return _convoy_memo[k]
+	return _convoy_keep(c)
+
+
+func _convoy_keep(c: String) -> int:
 	var cap := int(cities[c].cap)
 	for n in adj[c]:
 		if str(cities[n].f) != "player":
@@ -5667,10 +5698,25 @@ func _convoy_source(here: String, dest: String) -> String:
 	return best
 
 
+# 可能要兵的城：对面压着兵的，或是前线。别的城怎么算都不缺，挑去处时不必看（城的先后次序不变）
+func _convoy_cands() -> Array:
+	if _convoy_memo_on and _convoy_memo.has("cands"):
+		return _convoy_memo["cands"]
+	var out: Array = []
+	for c in faction_cities("player"):
+		if convoy_foe(c) > 0 or convoy_front(c):
+			out.append(c)
+	if _convoy_memo_on:
+		_convoy_memo["cands"] = out
+	return out
+
+
 # 将领自己挑去处：走得到的边城里最缺兵的一座（一样缺就挑近的）；need_src 时还得有地方抽得出兵
 func _convoy_dest(g: String, need_src: bool) -> String:
 	var here := str(gens[g].city)
-	var mine: Array = faction_cities("player")
+	var mine: Array = _convoy_cands()
+	if mine.is_empty():      # 没有哪座城对面压着兵：不必再寻路、数余兵
+		return ""
 	var hops := _hops_from(here)      # 一次算好到各城的站数；城多了不能逐城再去寻路
 	var inb := {}      # 各城已在路上的兵
 	for o in gens:
@@ -5680,7 +5726,7 @@ func _convoy_dest(g: String, need_src: bool) -> String:
 	var srcs := 0      # 走得到、抽得出兵的城有几座；只有一座时它自己不能当去处
 	var only := ""
 	if need_src:
-		for c in mine:
+		for c in faction_cities("player"):
 			if hops.has(c) and convoy_spare(c, "") >= CONVOY_MIN:
 				srcs += 1
 				only = c
@@ -6131,9 +6177,12 @@ func _court_month() -> void:
 		ctax += city_tax(c)
 	book("tax", ctax)
 	book("vrent", income() - ctax)
+	var landed := {}      # 有食邑的人：一次数完，不必每人把所有村子翻一遍
+	for v in villages:
+		landed[village_owner(v)] = true
 	for g in my_gens():
 		var loy := int(gens[g].get("loy", 50))
-		var fl := loyalty_floor(g)
+		var fl := _loyalty_base(g) + (8 if landed.has(g) else 0)
 		if loy > fl:
 			loy -= 1
 		elif loy < fl:

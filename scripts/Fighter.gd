@@ -116,6 +116,9 @@ var flee_t := 0.0
 var hoof_t := 0.0
 var moat_side := 1       # 在护城河的哪一边：1 城外，-1 城墙根
 var lod_id := randi() % 30
+var far := false      # 离镜头远：不摆骨骼，由战场的远景人群统一画
+var far_key := ""     # 远景里用哪一套装束（兵器一换就重算）
+var sim_at := 0       # 上一次算是哪一帧（隔帧算的兵，远景按这个把位置往前推）
 var shadow_lv := 0
 var sim_k := 1
 var off_cam := false
@@ -255,6 +258,7 @@ func set_weapon(w: String, rebuild := true) -> void:
 	if attack_t >= 0.0:
 		return
 	weapon = w
+	far_key = ""
 	wp = WEAPONS[w]
 	reach = float(wp.reach) + (0.3 if (is_general or is_player) else 0.0) + (0.3 if mounted else 0.0)
 	combo_i = 0
@@ -491,10 +495,11 @@ func _physics_process(delta: float) -> void:
 			var to: Vector3 = position - battle.cam_pos
 			var fw: Vector3 = battle.cam_fwd
 			off_cam = to.dot(fw) < to.length() * 0.45
-			sim_k = 4 if (off_cam and sd > 400.0) else 2
+			sim_k = 4 if ((off_cam and sd > 400.0) or far) else 2      # 远景里的兵看不出细处：也四帧一算
 			if (Engine.get_physics_frames() + lod_id) % sim_k != 0:
 				return
 			delta *= sim_k
+	sim_at = Engine.get_physics_frames()
 	if link_t >= 0.0:
 		link_t += delta
 		var lk := minf(1.0, link_t / link_dur)
@@ -661,7 +666,9 @@ func _physics_process(delta: float) -> void:
 		if off_cam:
 			lod = 20
 		lod = ((lod + sim_k - 1) / sim_k) * sim_k
-	if lod == 1 or (Engine.get_physics_frames() + lod_id) % lod == 0:
+	if far:
+		pass
+	elif lod == 1 or (Engine.get_physics_frames() + lod_id) % lod == 0:
 		model.animate(delta / sim_k * lod, desired.length(), anim, attack_t / swing if attack_t >= 0.0 else 0.0, windup / swing, blocking)
 
 
@@ -774,6 +781,10 @@ func _ai(delta: float) -> Vector3:
 		if not (los_hold > 0.0 and target != null and is_instance_valid(target) and not target.dead):
 			target = battle.nearest_enemy(self)
 			los_cd = 0.0
+			if target == null:
+				think *= 2.0      # 眼下没有够得着的敌人：不必这么勤地重找
+			elif position.distance_squared_to(target.position) > 1600.0:
+				think *= 3.0      # 敌人还在四十米开外：更不必
 	var has_t: bool = target != null and is_instance_valid(target) and not target.dead
 	var td := INF
 	if has_t:
@@ -1296,6 +1307,9 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 		hp_quad.scale.x = clampf(hp / max_hp, 0.02, 1.0)
 	if hp <= 0.0:
 		dead = true
+		if far:      # 远景里的兵倒下：换回真人来演倒地
+			far = false
+			model.visible = true
 		blocking = false
 		collision_layer = 0
 		collision_mask = 0

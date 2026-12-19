@@ -539,11 +539,10 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 			fw = 0.3
 		if sk == "plates" or sk == "long":      # 裙甲：前后左右四片甲片缀成的下裳
 			part(hips, armor("skirt"), plate, Vector3(0, 0.03, 0), Vector3.ZERO, Vector3(1, ln, 1))
-		else:
-			part(hips, box(Vector3(fw, ln, 0.03)), fm, Vector3(0, 0.02 - ln / 2, -0.15), Vector3(-0.12, 0, 0))
-			part(hips, box(Vector3(fw + 0.02, ln - 0.02, 0.03)), bm, Vector3(0, 0.02 - ln / 2, 0.15), Vector3(0.12, 0, 0))
-			part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(-0.24, 0.02 - ln / 2, 0), Vector3(0, 0, -0.14))
-			part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(0.24, 0.02 - ln / 2, 0), Vector3(0, 0, 0.14))
+		elif sk == "kilt":      # 皮条裙
+			part(hips, armor("pteruges"), fm, Vector3(0, 0.03, 0), Vector3.ZERO, Vector3(1, ln, 1))
+		else:                   # 布的下裳：四幅打褶的布
+			part(hips, armor("drape"), fm, Vector3(0, 0.03, 0), Vector3.ZERO, Vector3(1, ln, 1))
 		if sk == "kilt":      # 皮条裙上压一道本色
 			part(hips, box(Vector3(0.44, 0.07, 0.3)), limb, Vector3(0, -0.03, 0))
 
@@ -556,33 +555,30 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 		var scale_m := mat(Color(str(look.metal)).lightened(0.25), 0.6)
 		var shell := Vector3(0.25, 0.28, 0.205)      # 裹住上身的弧形甲壳
 		match str(look.chest):
-			"mirror":
-				part(chest, ball(1.0), plate, Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
-				for y in [0.16, 0.24]:
-					part(chest, cyl(1.0, 1.0, 0.012, 14), mat(color.lightened(0.05), 0.3), Vector3(0, y, 0), Vector3.ZERO, Vector3(0.232, 1, 0.172))
-				part(chest, cyl(0.075, 0.075, 0.03, 12), steel, Vector3(0, 0.36, -0.165), Vector3(PI / 2, 0, 0))   # 护心镜
-			"mirror2":
-				part(chest, ball(1.0), plate, Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
+			"mirror":        # 整片胸甲，当胸一面护心镜
+				part(chest, armor("breast"), plate, Vector3.ZERO)
+				part(chest, armor("cuirass_trim"), trim, Vector3.ZERO)
+				part(chest, armor("disc"), mat(Color("#dfe3e8"), 0.4), Vector3(0, 0.37, -0.207))
+			"mirror2":       # 明光铠：左右两面圆护
+				part(chest, armor("breast"), plate, Vector3.ZERO)
+				part(chest, armor("cuirass_trim"), trim, Vector3.ZERO)
 				for sx in [-1.0, 1.0]:
-					part(chest, cyl(0.065, 0.065, 0.03, 12), steel, Vector3(sx * 0.09, 0.38, -0.155), Vector3(PI / 2, sx * 0.25, 0))
-				part(chest, cyl(1.0, 1.0, 0.05, 14), trim, Vector3(0, 0.12, 0), Vector3.ZERO, Vector3(0.225, 1, 0.165))
-			"leather":
-				part(chest, ball(1.0), mat(color.lerp(Color("#5a3a22"), 0.55)), Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
-				for y in [0.2, 0.32, 0.44]:
-					part(chest, cyl(1.0, 1.0, 0.012, 14), leather, Vector3(0, y, 0), Vector3.ZERO, Vector3(0.235 - absf(y - 0.31) * 0.2, 1, 0.175 - absf(y - 0.31) * 0.15))
+					part(chest, armor("disc"), mat(Color("#dfe3e8"), 0.4), Vector3(sx * 0.088, 0.40, -0.203), Vector3(0, -sx * 0.4, 0), Vector3(0.8, 0.8, 0.8))
+			"leather":       # 皮甲：三层厚皮
+				part(chest, armor("jerkin"), mat(color.lerp(Color("#5a3a22"), 0.55)), Vector3.ZERO)
+				part(chest, armor("cuirass_trim"), leather, Vector3.ZERO)
 			"lamellar":      # 札甲：一排排甲片压着缀成，漆成本军的颜色
 				part(chest, armor("cuirass"), plate, Vector3.ZERO)
 				part(chest, armor("cuirass_trim"), gold if elite else leather, Vector3.ZERO)
 			"scale":         # 铁札甲：本色
 				part(chest, armor("cuirass"), scale_m, Vector3.ZERO)
 				part(chest, armor("cuirass_trim"), trim, Vector3.ZERO)
-			"bands":
-				for y in [0.15, 0.26, 0.37, 0.47]:
-					part(chest, cyl(1.0, 1.0, 0.095, 14), steel, Vector3(0, y, 0), Vector3.ZERO, Vector3(0.24 - absf(y - 0.3) * 0.15, 1, 0.18 - absf(y - 0.3) * 0.12))
-			"cuirass":
-				part(chest, ball(1.0), iron, Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
-				for sx in [-1.0, 1.0]:
-					part(chest, ball(0.075), iron, Vector3(sx * 0.095, 0.39, -0.15), Vector3.ZERO, Vector3(1, 0.85, 0.4))
+			"bands":         # 环片甲：一道道铁箍
+				part(chest, armor("hoops"), steel, Vector3.ZERO)
+				part(chest, armor("cuirass_trim"), leather, Vector3.ZERO)
+			"cuirass":       # 青铜胸甲、短甲
+				part(chest, armor("breast"), iron, Vector3.ZERO)
+				part(chest, armor("cuirass_trim"), trim, Vector3.ZERO)
 			_:      # 不披甲：斜挎一条布带
 				part(chest, box(Vector3(0.09, 0.6, 0.02)), white, Vector3(0, 0.28, -0.15), Vector3(0, 0, 0.62))
 		match str(look.sh):
@@ -590,30 +586,26 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 				var pm: Material = trim if (elite or look.chest != "lamellar") else plate
 				part(chest, armor("pauldron_r"), pm, Vector3.ZERO)
 				part(chest, armor("pauldron_l"), pm, Vector3.ZERO)
-			"big":
-				for sx in [-1.0, 1.0]:
-					part(chest, ball(0.13), trim, Vector3(sx * 0.29, 0.5, 0), Vector3.ZERO, Vector3(1.05, 0.62, 1.15))
-					part(chest, box(Vector3(0.05, 0.16, 0.2)), plate, Vector3(sx * 0.34, 0.38, 0))
-			"sode":
-				for sx in [-1.0, 1.0]:
-					part(chest, box(Vector3(0.05, 0.3, 0.26)), plate, Vector3(sx * 0.33, 0.38, 0))
-					for y in [0.3, 0.4]:
-						part(chest, box(Vector3(0.055, 0.02, 0.265)), trim, Vector3(sx * 0.33, y, 0))
-			"bands":
-				for sx in [-1.0, 1.0]:
-					for k in 2:
-						part(chest, box(Vector3(0.17, 0.035, 0.3)), steel, Vector3(sx * 0.27, 0.53 - k * 0.05, 0), Vector3(0, 0, -sx * 0.25))
+			"big":       # 大披膊
+				for nm in ["pauldron_r", "pauldron_l"]:
+					part(chest, armor(nm), trim, Vector3(0, -0.02, 0), Vector3.ZERO, Vector3(1.16, 1.05, 1.35))
+			"sode":      # 大袖
+				part(chest, armor("sode_r"), plate, Vector3.ZERO)
+				part(chest, armor("sode_l"), plate, Vector3.ZERO)
+			"bands":     # 环片的披膊
+				part(chest, armor("spaulder_r"), steel, Vector3.ZERO)
+				part(chest, armor("spaulder_l"), steel, Vector3.ZERO)
 	# 臂鞲、胫甲：铁的才做出甲片来（皮的、布的只是颜色）。只给将领和你做——每件要多挂一根骨头上的节点，几百个兵都挂帧率掉一半
 	if elite:
 		if look.arm == "iron":
 			for i in 2:
 				part(_attach("DEF-forearm" + (".R" if i == 0 else ".L"), Transform3D.IDENTITY), armor("bracer"), iron, Vector3.ZERO)
-		if look.shin == "iron":
+		if look.shin == "iron" or look.shin == "bronze":
 			for i in 2:
 				part(_attach("DEF-shin" + (".R" if i == 0 else ".L"), Transform3D.IDENTITY), armor("greave"), iron, Vector3.ZERO)
 	if elite:
 		var cape_c := Color("#b01818") if kind == "player" else color.darkened(0.35)
-		cape_mi = part(back_node, box(Vector3(0.54, 0.95, 0.03)), mat(cape_c), Vector3(0, -0.22, 0.04), Vector3(-0.12, 0, 0))
+		cape_mi = part(back_node, box(Vector3(0.54, 0.95, 0.03)), mat(cape_c), Vector3(0, -0.22, 0.10), Vector3(-0.03, 0, 0))
 
 	# 长相：各人一张脸；胡须浓淡、发色随人
 	var fkey := face_key if face_key != "" else gname
@@ -637,9 +629,9 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 		"civilian":
 			_headgear("none", iron, gold, mat(Color("#c22a2a")), hair)
 		"bandit":
-			part(head, ball(0.132), hair, Vector3(0, 0.03, 0.02), Vector3.ZERO, Vector3(1, 1, 1))
-			part(head, ball(0.05), hair, Vector3(0, 0.17, 0.02))
-			part(head, cyl(0.134, 0.134, 0.04, 12), mat(Color("#8a2a1e")), Vector3(0, 0.065, 0))
+			_hp("hair_cap", hair)
+			_hp("hair_bun", hair)
+			_hband(mat(Color("#8a2a1e")))
 		"soldier":
 			_headgear(str(look.helm), iron, gold, mat(Color("#c22a2a")), hair)
 		_:
@@ -660,6 +652,16 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 	ap.advance(randf() * 2.0)
 
 
+# 头上的一件：Blender 里做的网格，按头的框架摆
+func _hp(id: String, m: Material, pos := Vector3.ZERO, scl := Vector3.ONE) -> void:
+	part(head, armor(id), m, pos, Vector3.ZERO, scl)
+
+
+# 勒在头发上的抹额
+func _hband(m: Material) -> void:
+	part(head, armor("h_band"), m, Vector3(0, 0.02, 0.011), Vector3.ZERO, Vector3(0.9, 1, 0.9))
+
+
 # 头上戴的：hm 盔的材质，plume 缨的材质
 func _headgear(id: String, hm: Material, gold: Material, plume: Material, hair: Material) -> void:
 	var white := mat(Color("#ece4d2"))
@@ -669,153 +671,128 @@ func _headgear(id: String, hm: Material, gold: Material, plume: Material, hair: 
 	var wrap: bool = look.get("wrap", false)
 	match id:
 		"none":     # 不戴盔：束发
-			part(head, ball(0.05), hair, Vector3(0, 0.125, 0.05), Vector3.ZERO, Vector3(1, 0.85, 1))
+			_hp("hair_bun", hair, Vector3(0, -0.055, 0.025))
 			part(head, cyl(0.03, 0.035, 0.02, 10), plume, Vector3(0, 0.09, 0.05))
 		"han":      # 铁胄：圆顶、盔檐，甲片缀的顿项垂到肩
 			part(head, armor("helm"), hm, Vector3.ZERO)
 			part(head, armor("helm_guard"), guard_m if guard_m != null else hm, Vector3.ZERO)
 			part(head, armor("helm_trim"), hm, Vector3.ZERO)
 			part(head, ball(0.03), plume, Vector3(0, 0.235, 0.01))
-		"bun":      # 发髻、皮弁
-			part(head, ball(0.134), hair, Vector3(0, 0.035, 0.02))
-			part(head, ball(0.14), brown, Vector3(0, 0.07, 0.02), Vector3.ZERO, Vector3(1, 0.62, 1.02))
-			part(head, ball(0.045), hair, Vector3(0, 0.185, 0.03))
-			part(head, box(Vector3(0.05, 0.02, 0.12)), plume, Vector3(0, 0.175, 0.03))
+		"bun":      # 发髻、抹额
+			_hp("hair_cap", hair)
+			_hp("hair_bun", hair)
+			_hband(plume)
 		"li":       # 范阳笠
-			part(head, ball(0.14), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.8, 1.05))
-			part(head, cyl(0.06, 0.27, 0.08, 14), mat(Color("#3a3028")), Vector3(0, 0.12, 0))
-			part(head, ball(0.035), plume, Vector3(0, 0.19, 0))
-			part(head, box(Vector3(0.24, 0.14, 0.03)), hm, Vector3(0, -0.04, 0.125))
-		"fur":      # 毡帽皮檐
-			part(head, ball(0.146), brown, Vector3(0, 0.07, 0.01), Vector3.ZERO, Vector3(1, 0.9, 1.05))
-			part(head, cyl(0.165, 0.165, 0.07, 12), fur, Vector3(0, 0.045, 0))
-			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.03, 0.15, 0.1)), fur, Vector3(sx * 0.14, -0.05, 0.02))
+			_hp("h_li", mat(Color("#3a3028")))
+			_hp("hair_nape", hair)
+			_hp("helm_guard", hm)
+			part(head, ball(0.035), plume, Vector3(0, 0.235, 0.01))
+		"fur":      # 毡帽、毛皮檐、护耳
+			_hp("h_fur", brown)
+			_hp("h_fur_brim", fur)
+			_hp("h_flaps", fur)
 		"felt":     # 尖顶毡帽
-			part(head, cyl(0.0, 0.148, 0.3, 10), white, Vector3(0, 0.2, 0.01))
-			part(head, cyl(0.155, 0.155, 0.035, 12), plume, Vector3(0, 0.05, 0))
-			part(head, ball(0.132), hair, Vector3(0, 0.0, 0.03))
+			_hp("h_felt", white)
+			_hp("h_band", plume)
+			_hp("hair_cap", hair)
 		"turban":   # 缠头
-			part(head, ball(0.158), white, Vector3(0, 0.085, 0.01), Vector3.ZERO, Vector3(1.05, 0.62, 1.1))
-			part(head, ball(0.105), white, Vector3(0, 0.15, 0.0), Vector3.ZERO, Vector3(1, 0.6, 1))
-			part(head, ball(0.022), plume, Vector3(0, 0.1, -0.165))
+			_hp("h_turban", white)
+			part(head, ball(0.022), plume, Vector3(0, 0.125, -0.175))
 			if wrap:
-				part(head, box(Vector3(0.26, 0.2, 0.03)), white, Vector3(0, -0.06, 0.125))
+				_hp("h_flaps", white)
 		"band":     # 束发抹额
-			part(head, ball(0.134), hair, Vector3(0, 0.035, 0.02))
-			part(head, ball(0.05), hair, Vector3(0, 0.02, 0.15))
-			part(head, cyl(0.136, 0.136, 0.04, 12), plume, Vector3(0, 0.065, 0))
-		"corinth":  # 青铜盔，纵向马鬃冠
-			part(head, ball(0.146), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.92, 1.05))
-			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.03, 0.14, 0.1)), hm, Vector3(sx * 0.13, -0.035, -0.02))
-			part(head, box(Vector3(0.02, 0.1, 0.02)), hm, Vector3(0, 0.0, -0.142))
-			part(head, box(Vector3(0.04, 0.12, 0.34)), plume, Vector3(0, 0.21, 0.04))
+			_hp("hair_cap", hair)
+			part(head, ball(0.05), hair, Vector3(0, 0.02, 0.165))
+			_hband(plume)
+		"corinth":  # 连面的青铜盔，纵向马鬃冠
+			_hp("h_corinth", hm)
+			_hp("h_crest", plume)
 		"gallic":   # 罗马盔：护颊、护颈
-			part(head, ball(0.146), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.88, 1.05))
-			part(head, box(Vector3(0.25, 0.025, 0.04)), hm, Vector3(0, 0.075, -0.135))
-			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.03, 0.14, 0.1)), hm, Vector3(sx * 0.13, -0.035, -0.02))
-			part(head, box(Vector3(0.3, 0.03, 0.13)), hm, Vector3(0, -0.04, 0.17), Vector3(0.35, 0, 0))
+			_hp("h_gallic", hm)
+			_hp("hair_nape", hair)
+			_hp("h_cheeks", hm)
 		"cone":     # 尖顶铁盔，垂锁子护颈
-			part(head, ball(0.146), hm, Vector3(0, 0.035, 0.01), Vector3.ZERO, Vector3(1, 0.75, 1.05))
-			part(head, cyl(0.02, 0.146, 0.2, 12), hm, Vector3(0, 0.15, 0.01))
-			part(head, box(Vector3(0.27, 0.18, 0.03)), mail, Vector3(0, -0.06, 0.125))
-			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.03, 0.15, 0.12)), mail, Vector3(sx * 0.135, -0.05, 0.05))
+			_hp("h_cone", hm)
+			_hp("h_band", hm)
+			_hp("h_ribs", hm)
+			_hp("h_mail", mail)
 			if wrap:
-				part(head, cyl(0.165, 0.165, 0.06, 12), white, Vector3(0, 0.05, 0.005))
-			part(head, ball(0.025), plume, Vector3(0, 0.26, 0.01))
+				_hp("h_band", white, Vector3(0, -0.01, 0), Vector3(1.05, 1.9, 1.05))
 		"wild":     # 披发，唇上两撇
-			part(head, ball(0.138), hair, Vector3(0, 0.04, 0.025), Vector3.ZERO, Vector3(1, 1.02, 1.05))
-			part(head, box(Vector3(0.24, 0.2, 0.05)), hair, Vector3(0, -0.08, 0.12))
+			_hp("hair_cap", hair)
+			_hp("hair_long", hair)
 			part(head, box(Vector3(0.1, 0.02, 0.03)), hair, Vector3(0, -0.045, -0.122))
-			part(head, cyl(0.136, 0.136, 0.025, 12), plume, Vector3(0, 0.07, 0))
+			_hband(plume)
 		"nasal":    # 护鼻尖盔，垂锁子护颈
-			part(head, ball(0.146), hm, Vector3(0, 0.035, 0.01), Vector3.ZERO, Vector3(1, 0.78, 1.05))
-			part(head, cyl(0.03, 0.146, 0.16, 12), hm, Vector3(0, 0.14, 0.01))
-			part(head, box(Vector3(0.022, 0.12, 0.02)), hm, Vector3(0, 0.0, -0.142))
-			part(head, box(Vector3(0.27, 0.18, 0.03)), mail, Vector3(0, -0.06, 0.125))
-			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.03, 0.15, 0.12)), mail, Vector3(sx * 0.135, -0.05, 0.05))
+			_hp("h_cone", hm, Vector3(0, 0.01, 0), Vector3(1, 0.8, 1))
+			_hp("h_band", hm)
+			_hp("h_nasal", hm)
+			_hp("h_mail", mail)
 		"bashlyk":  # 软帽，垂护颊
-			part(head, ball(0.15), white, Vector3(0, 0.06, 0.02), Vector3.ZERO, Vector3(1, 0.95, 1.05))
-			part(head, ball(0.06), white, Vector3(0, 0.18, -0.04))
-			part(head, box(Vector3(0.26, 0.18, 0.03)), white, Vector3(0, -0.06, 0.125))
-			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.03, 0.16, 0.1)), white, Vector3(sx * 0.135, -0.05, 0.02))
+			_hp("h_felt", white, Vector3(0, 0.012, 0), Vector3(1, 0.76, 1))
+			_hp("h_flaps", white)
 		"mizura":   # 美豆良
-			part(head, ball(0.134), hair, Vector3(0, 0.035, 0.02))
+			_hp("hair_cap", hair)
 			for sx in [-1.0, 1.0]:
-				part(head, ball(0.045), hair, Vector3(sx * 0.14, -0.05, 0.0), Vector3.ZERO, Vector3(0.8, 1.3, 0.8))
-			part(head, cyl(0.136, 0.136, 0.03, 12), plume, Vector3(0, 0.07, 0))
+				part(head, ball(0.045), hair, Vector3(sx * 0.145, -0.05, 0.0), Vector3.ZERO, Vector3(0.8, 1.3, 0.8))
+			_hband(plume)
 		"kabuto", "kabuto_g":      # 星兜与𩊱
-			part(head, ball(0.146), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.85, 1.05))
-			part(head, box(Vector3(0.2, 0.015, 0.07)), hm, Vector3(0, 0.07, -0.15))
-			part(head, box(Vector3(0.36, 0.11, 0.05)), mail, Vector3(0, -0.02, 0.16), Vector3(0.5, 0, 0))
-			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.05, 0.11, 0.22)), mail, Vector3(sx * 0.18, -0.02, 0.04), Vector3(0, 0, sx * 0.5))
+			_hp("h_kabuto", hm)
+			_hp("hair_nape", hair)
+			_hp("h_shikoro", guard_m if guard_m != null else mail)
 			if id == "kabuto_g":
-				for sx in [-1.0, 1.0]:
-					part(head, box(Vector3(0.022, 0.22, 0.012)), gold, Vector3(sx * 0.07, 0.22, -0.13), Vector3(0, 0, -sx * 0.38))
+				_hp("h_kuwagata", gold)
 				part(head, ball(0.03), plume, Vector3(0, 0.2, 0.0))
 		"pheasant": # 青铜胄，双鹖尾
-			part(head, ball(0.146), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.9, 1.05))
-			part(head, cyl(0.15, 0.15, 0.03, 12), gold, Vector3(0, 0.04, 0))
-			part(head, box(Vector3(0.26, 0.16, 0.03)), hm, Vector3(0, -0.04, 0.13))
+			_hp("helm", hm)
+			_hp("helm_trim", gold)
+			_hp("helm_guard", hm)
 			for sx in [-1.0, 1.0]:
 				part(head, cyl(0.004, 0.014, 0.4, 5), mat(Color("#6a4a2a")), Vector3(sx * 0.09, 0.34, 0.05), Vector3(-0.2, 0, -sx * 0.3))
-			part(head, ball(0.03), plume, Vector3(0, 0.19, 0.01))
-		"fur_g":    # 铁盔皮檐，垂马尾
-			part(head, ball(0.146), hm, Vector3(0, 0.04, 0.01), Vector3.ZERO, Vector3(1, 0.78, 1.05))
-			part(head, cyl(0.02, 0.146, 0.18, 12), hm, Vector3(0, 0.15, 0.01))
-			part(head, cyl(0.168, 0.168, 0.065, 12), fur, Vector3(0, 0.045, 0))
-			part(head, cyl(0.03, 0.006, 0.24, 6), plume, Vector3(0, 0.3, 0.04), Vector3(-0.5, 0, 0))
-			part(head, box(Vector3(0.26, 0.16, 0.03)), fur, Vector3(0, -0.05, 0.13))
+			part(head, ball(0.03), plume, Vector3(0, 0.235, 0.01))
+		"fur_g":    # 铁盔、毛皮檐，垂马尾
+			_hp("h_cone", hm, Vector3(0, 0.008, 0), Vector3(1, 0.85, 1))
+			_hp("h_ribs", gold, Vector3(0, 0.008, 0), Vector3(1, 0.85, 1))
+			_hp("h_fur_brim", fur)
+			_hp("h_flaps", fur)
+			_hp("plume", plume, Vector3(0, 0.0, 0.0))
 		"cone_g":   # 鎏金尖盔
-			part(head, ball(0.146), hm, Vector3(0, 0.035, 0.01), Vector3.ZERO, Vector3(1, 0.75, 1.05))
-			part(head, cyl(0.02, 0.146, 0.22, 12), hm, Vector3(0, 0.16, 0.01))
-			part(head, cyl(0.152, 0.152, 0.035, 12), gold, Vector3(0, 0.045, 0.005))
-			part(head, box(Vector3(0.27, 0.18, 0.03)), mail, Vector3(0, -0.06, 0.125))
-			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.03, 0.15, 0.12)), mail, Vector3(sx * 0.135, -0.05, 0.05))
+			_hp("h_cone", hm)
+			_hp("h_band", gold)
+			_hp("h_ribs", gold)
+			_hp("h_mail", mail)
 			if wrap:
-				part(head, cyl(0.168, 0.168, 0.06, 12), white, Vector3(0, 0.09, 0.005))
-			part(head, cyl(0.008, 0.014, 0.1), gold, Vector3(0, 0.31, 0.01))
-			part(head, ball(0.05), plume, Vector3(0, 0.38, 0.03), Vector3.ZERO, Vector3(0.7, 1.5, 1.2))
+				_hp("h_band", white, Vector3(0, 0.03, 0), Vector3(1.05, 1.9, 1.05))
+			_hp("h_tuft", plume, Vector3(0, 0.325, 0.01))
 		"turban_g": # 大缠头，金箍，额前翎
-			part(head, ball(0.165), white, Vector3(0, 0.09, 0.01), Vector3.ZERO, Vector3(1.05, 0.66, 1.1))
-			part(head, ball(0.11), white, Vector3(0, 0.17, 0.0), Vector3.ZERO, Vector3(1, 0.6, 1))
-			part(head, cyl(0.168, 0.168, 0.03, 12), gold, Vector3(0, 0.055, 0.005))
-			part(head, ball(0.03), gold, Vector3(0, 0.12, -0.17))
-			part(head, ball(0.04), plume, Vector3(0, 0.25, -0.12), Vector3.ZERO, Vector3(0.6, 1.8, 0.8))
+			_hp("h_turban", white, Vector3.ZERO, Vector3(1.05, 1.08, 1.05))
+			_hp("h_band", gold, Vector3(0, 0.012, 0), Vector3(1.1, 0.8, 1.1))
+			part(head, ball(0.03), gold, Vector3(0, 0.135, -0.185))
+			_hp("h_tuft", plume, Vector3(0, 0.15, -0.18))
 		"crown":    # 层叠金冠
-			part(head, ball(0.134), hair, Vector3(0, 0.03, 0.02))
-			part(head, cyl(0.1, 0.15, 0.1, 12), gold, Vector3(0, 0.11, 0.0))
-			part(head, cyl(0.055, 0.1, 0.1, 12), gold, Vector3(0, 0.21, 0.0))
-			part(head, cyl(0.0, 0.055, 0.16, 8), gold, Vector3(0, 0.34, 0.0))
-			part(head, ball(0.022), plume, Vector3(0, 0.11, -0.14))
+			_hp("hair_cap", hair)
+			_hp("h_crown", gold)
+			part(head, ball(0.022), plume, Vector3(0, 0.11, -0.16))
 		"crest_t":  # 横冠
-			part(head, ball(0.146), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.9, 1.05))
-			part(head, cyl(0.15, 0.15, 0.03, 12), gold, Vector3(0, 0.04, 0))
-			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.03, 0.14, 0.1)), hm, Vector3(sx * 0.13, -0.035, -0.02))
-			part(head, box(Vector3(0.3, 0.03, 0.13)), hm, Vector3(0, -0.04, 0.17), Vector3(0.35, 0, 0))
-			part(head, box(Vector3(0.4, 0.14, 0.045)), plume, Vector3(0, 0.23, 0.01))
+			_hp("h_gallic", hm)
+			_hp("hair_nape", hair)
+			_hp("h_cheeks", hm)
+			_hp("h_band", gold)
+			_hp("h_crest_t", plume)
 		"korymbos": # 萨珊：盔顶大球，飘带
-			part(head, ball(0.146), hm, Vector3(0, 0.035, 0.01), Vector3.ZERO, Vector3(1, 0.78, 1.05))
-			part(head, cyl(0.152, 0.152, 0.05, 12), gold, Vector3(0, 0.05, 0.005))
+			_hp("helm", hm)
+			_hp("h_band", gold)
 			for k in 4:
-				part(head, cyl(0.0, 0.03, 0.07, 4), gold, Vector3(cos(k * PI / 2) * 0.13, 0.11, sin(k * PI / 2) * 0.13))
-			part(head, ball(0.085), plume, Vector3(0, 0.25, 0.0))
-			part(head, box(Vector3(0.27, 0.18, 0.03)), mail, Vector3(0, -0.06, 0.125))
+				part(head, cyl(0.0, 0.03, 0.07, 4), gold, Vector3(cos(k * PI / 2) * 0.13, 0.12, sin(k * PI / 2) * 0.13 + 0.01))
+			part(head, ball(0.085), plume, Vector3(0, 0.27, 0.01))
+			_hp("h_mail", mail)
 			for sx in [-1.0, 1.0]:
-				part(head, box(Vector3(0.04, 0.3, 0.012)), white, Vector3(sx * 0.07, -0.1, 0.16), Vector3(0.3, 0, sx * 0.2))
+				part(head, box(Vector3(0.04, 0.3, 0.012)), white, Vector3(sx * 0.07, -0.1, 0.2), Vector3(0.3, 0, sx * 0.2))
 		"bronze_g": # 青铜盔，小冠
-			part(head, ball(0.146), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.9, 1.05))
-			part(head, cyl(0.15, 0.15, 0.03, 12), gold, Vector3(0, 0.04, 0))
-			part(head, box(Vector3(0.26, 0.16, 0.03)), hm, Vector3(0, -0.04, 0.13))
-			part(head, box(Vector3(0.03, 0.1, 0.2)), plume, Vector3(0, 0.2, 0.02))
+			_hp("helm", hm)
+			_hp("h_band", gold)
+			_hp("helm_guard", hm)
+			_hp("h_crest", plume, Vector3(0, 0.02, 0.0), Vector3(1, 0.9, 0.9))
 		_:          # han_g、wing：中原将盔
 			part(head, armor("helm_g"), hm, Vector3.ZERO)
 			part(head, armor("helm_g_guard"), guard_m if guard_m != null else hm, Vector3.ZERO)      # 护颈连护颊
