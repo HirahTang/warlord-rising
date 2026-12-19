@@ -78,6 +78,11 @@ var look := {}
 var two_handed := false
 var phase := 0.0
 var flinch := 0.0
+var hit_side := 0.0        # 这一下从哪边来：+1 右 / -1 左（身子往另一边拧）
+var hit_front := 1.0       # +1 迎面挨的（后仰），-1 背后挨的（前扑）
+var react_t := 0.0         # 正在放受击的动捕（胸口 / 头上挨了一记重的）
+var recoil := 0.0          # 兵器被挡住弹回来
+var death_hold := 0.0      # 被近身击杀：先中招僵一下，再倒
 var flash_v := 0.0
 var cur: Array = []
 var cur_clip := ""
@@ -918,14 +923,14 @@ func _build_horse(col: Color) -> void:
 	var leather := mat(Color("#4a3322"))
 	var cloth := mat(color.darkened(0.15))
 	var small: Array = []
-	small.append(part(saddle, box(Vector3(0.36, 0.07, 0.56)), leather, Vector3(0, 1.5, 0.05)))
-	small.append(part(saddle, box(Vector3(0.3, 0.12, 0.06)), leather, Vector3(0, 1.56, -0.22)))
-	small.append(part(saddle, box(Vector3(0.3, 0.14, 0.06)), leather, Vector3(0, 1.57, 0.32)))
-	part(saddle, box(Vector3(0.5, 0.03, 0.7)), cloth, Vector3(0, 1.465, 0.05))
+	# 高桥鞍、搭在背上两侧垂下的鞯、兜住胸和臀的攀胸与鞧带、攀胸上的红缨（tools/blender/make_armor.py 生成）
+	small.append(part(saddle, armor("tack_saddle"), leather, Vector3.ZERO))
+	part(saddle, armor("tack_cloth"), cloth, Vector3.ZERO)
+	small.append(part(saddle, armor("tack_straps"), leather, Vector3.ZERO))
+	small.append(part(saddle, armor("tack_tassels"), mat(Color("#c22a2a")), Vector3.ZERO))
 	for sx in [-1.0, 1.0]:
-		part(saddle, box(Vector3(0.03, 0.42, 0.7)), cloth, Vector3(sx * 0.3, 1.27, 0.05), Vector3(0, 0, sx * 0.22))
 		small.append(part(saddle, box(Vector3(0.02, 0.5, 0.03)), leather, Vector3(sx * 0.33, 1.05, -0.02)))      # 镫带
-		small.append(part(saddle, box(Vector3(0.08, 0.03, 0.12)), mat(Color("#3a3c44"), 0.7), Vector3(sx * 0.34, 0.8, -0.02)))      # 马镫
+		small.append(part(saddle, armor("stirrup"), mat(Color("#3a3c44"), 0.7), Vector3(sx * 0.34, 0.79, -0.02)))      # 马镫
 	for mi in small:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	horse_ap.play("Armature|Idle")
@@ -1024,8 +1029,23 @@ func die() -> void:
 	dead = true
 	rig.rotation.y = PI
 	if not mounted:
-		ap.speed_scale = 1.25
-		ap.play("Death01", 0.12)
+		if death_hold > 0.0:      # 先放一段中招的动捕，放完再倒
+			ap.speed_scale = 1.0
+			ap.play("Hit_Chest", 0.05)
+		else:
+			ap.speed_scale = 1.25
+			ap.play("Death01", 0.12)
+
+
+# 挨了一记重的：全身放一段受击的动捕（头上 / 胸口）
+func hit_react(head_hit: bool) -> void:
+	if dead or mounted or roll_t > 0.0 or unarmed:
+		return
+	react_t = 0.4 if head_hit else 0.32
+	cur_clip = "Hit_Head" if head_hit else "Hit_Chest"
+	ap.speed_scale = 1.0
+	ap.play(cur_clip, 0.04)
+	ap.seek(0.0)
 
 
 func roll() -> void:
@@ -1050,12 +1070,19 @@ func animate(delta: float, speed: float, anim: String, frac: float, hit_frac: fl
 		face_mi.set_instance_shader_parameter("fflash", flash_v)
 	if dead:
 		if not mounted:
+			if death_hold > 0.0:
+				death_hold -= delta
+				if death_hold <= 0.0:
+					ap.speed_scale = 1.25
+					ap.play("Death01", 0.15)
 			ap.advance(delta)
 		return
 	flinch = maxf(0.0, flinch - delta * 4.0)
+	recoil = maxf(0.0, recoil - delta * 2.6)
 	roll_t -= delta
+	react_t -= delta
 	var moving := speed > 0.3
-	if roll_t <= 0.0:
+	if roll_t <= 0.0 and react_t <= 0.0:
 		var clip := "Idle"
 		var rate := 1.0
 		if mounted:
@@ -1097,8 +1124,8 @@ func animate(delta: float, speed: float, anim: String, frac: float, hit_frac: fl
 			var sgn := 1.0 if i == 0 else -1.0
 			skel.set_bone_pose_rotation(b_th[i], skel.get_bone_pose_rotation(b_th[i]) * Quaternion(Vector3(0, 0, 1), sgn * 0.45) * Quaternion(Vector3(1, 0, 0), 0.6))
 			skel.set_bone_pose_rotation(b_sh[i], skel.get_bone_pose_rotation(b_sh[i]) * Quaternion(Vector3(1, 0, 0), -0.3))
-	if roll_t > 0.0 or unarmed:
-		return      # 翻滚时、空手时全身交给动捕
+	if roll_t > 0.0 or react_t > 0.0 or unarmed:
+		return      # 翻滚时、受击时、空手时全身交给动捕
 
 	var guard: Array = GUARD[wclass]
 	var table: Dictionary = ANIMS[wclass]
@@ -1132,6 +1159,8 @@ func animate(delta: float, speed: float, anim: String, frac: float, hit_frac: fl
 		var tgt: Array = guard
 		if blocking and not has_shield:
 			tgt = BLOCK[wclass]
+		elif recoil > 0.35 and table.has("slash_r"):      # 兵器被挡住弹回：手被震得扬起来，过一下才收回架势
+			tgt = table["slash_r"][0]
 		cur = _key_mix(cur, tgt, minf(1.0, delta * 14.0))
 	rig.rotation.y = PI + (TAU * spin_k if spin_k < 1.0 else 0.0)
 	sh_block = lerpf(sh_block, 1.0 if blocking else 0.0, minf(1.0, delta * 14.0))
@@ -1140,8 +1169,9 @@ func animate(delta: float, speed: float, anim: String, frac: float, hit_frac: fl
 
 # 把关键姿势落到骨头上：腰扭转与前倾叠加在动捕之上，双臂做两节反向运动学
 func _apply_upper(k: Array, draw: float) -> void:
-	var tw: float = k[2]
-	var ln: float = float(k[3]) - flinch * 0.3
+	# 挨打：迎面来的后仰、背后来的前扑，身子往来袭的另一侧拧
+	var tw: float = float(k[2]) - flinch * hit_side * 0.45
+	var ln: float = float(k[3]) - flinch * 0.36 * hit_front - recoil * 0.12
 	for b in [b_sp2, b_sp3]:
 		skel.set_bone_pose_rotation(b, skel.get_bone_pose_rotation(b) * Quaternion(Vector3.UP, tw * 0.5) * Quaternion(Vector3.RIGHT, ln * 0.5))
 	skel.set_bone_pose_rotation(b_neck, skel.get_bone_pose_rotation(b_neck) * Quaternion(Vector3.UP, -tw * 0.75) * Quaternion(Vector3.RIGHT, -ln * 0.5))

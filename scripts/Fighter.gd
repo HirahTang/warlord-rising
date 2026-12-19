@@ -1224,6 +1224,10 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 	var dir := to.normalized() if to.length() > 0.01 else Vector3.FORWARD
 	var blocked := false
 	var parried := false
+	var melee: bool = from != null and is_instance_valid(from) and not from.is_ranged() and from.position.distance_to(position) < 4.5
+	var fw0 := forward()
+	model.hit_front = 1.0 if fw0.dot(dir) > -0.2 else -1.0      # 从哪边挨的：定受击时身子往哪儿倒
+	model.hit_side = clampf((fw0.x * dir.z - fw0.z * dir.x) * 1.6, -1.0, 1.0)
 	if blocking and aim_dir().dot(dir) > 0.2:
 		if brk and not block_firm:
 			block_t = 0.0
@@ -1244,6 +1248,13 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 			if counter:
 				cd = 0.0      # 先登：挡住就还手
 				block_t = 0.0
+			if melee and not parried:
+				if not from.is_player:      # 兵器被挡住弹回去：这一招到此为止，手被震得扬起
+					from.attack_t = -1.0
+					from.cd = maxf(from.cd, 0.55)
+					from.model.recoil = 1.0
+				if not is_player and not is_general:      # 挡住了就抢着还一手：一来一往
+					cd = minf(cd, 0.3)
 	if mounted and horse_hp > 0.0 and not blocked and randf() < 0.3:
 		# 这一下落在马身上
 		horse_hp -= amount
@@ -1269,7 +1280,10 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 					battle.hit_note = Lang.t("　头部！") + battle.hit_note
 			elif roll2 < 0.35:
 				amount *= 0.85
+	var heavy: bool = not blocked and amount > max_hp * 0.3      # 一记重的：全身晃一下
 	hp -= amount
+	if hp > 0.0 and heavy and not is_player:
+		model.hit_react(amount > max_hp * 0.5)
 	Sfx.play_at("clang" if blocked else "hit", position, 2.0 if (is_player or from == battle.player) else -3.0)
 	battle.last_hit_t = battle.clock
 	battle.fx_hit(self, from, amount, blocked, parried)
@@ -1290,6 +1304,11 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 		if hp_quad != null:
 			hp_quad.visible = false
 		Sfx.play_at("die", position, -2.0)
+		if melee and not mounted and not is_player and to.length() > 0.01:      # 被近身击杀：转过来对着那一刀，中招僵一下再倒
+			face(to)
+			rotation.y = face_yaw
+			kb *= 0.3
+			model.death_hold = 0.3
 		model.die()
 		if not is_player:      # 倒下的人只留身体的影子
 			shadow_lv = 1

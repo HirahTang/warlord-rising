@@ -479,7 +479,113 @@ def make_weapons():
     b.build()
 
 
+# ───────────── 马具（挂在鞍的框架里：马头朝 -Z，鞍面在 y = 1.5 上下） ─────────────
+def make_tack():
+    # 鞯：搭在马背上的一张毯子，两侧垂下去，后下角收圆，四边压一道深色的缘
+    b = Builder("tack_cloth")
+    def cloth(u, v):      # u -1..1 从右垂到左；v 0..1 从前到后
+        a = u * 1.42
+        x = 0.352 * math.sin(a)
+        y = 1.665 - 0.56 * (1.0 - math.cos(a))
+        hang = max(0.0, abs(u) - 0.55) / 0.45
+        z0 = -0.34 + 0.03 * hang
+        z1 = 0.46 - 0.13 * hang ** 2
+        return Vector((x, y, lerp(z0, z1, v))), Vector((math.sin(a), math.cos(a) + 0.15, 0.0)).normalized()
+    NU, NV = 12, 5
+    for i in range(NU):
+        for j in range(NV):
+            ua, ub = lerp(-1, 1, i / NU), lerp(-1, 1, (i + 1) / NU)
+            va, vb = j / NV, (j + 1) / NV
+            def shade(u, v):
+                return 0.5 if (abs(u) > 0.82 or v < 0.1 or v > 0.9) else 1.0
+            p00, n = cloth(ua, va)
+            p10, _ = cloth(ub, va)
+            p11, _ = cloth(ub, vb)
+            p01, _ = cloth(ua, vb)
+            um, vm = (ua + ub) * 0.5, (va + vb) * 0.5
+            c = shade(um, vm)
+            b.quad([p00, p10, p11, p01], cloth(um, vm)[1], [c] * 4)
+    b.build()
+
+    # 高桥鞍：前后两道鞍桥翘起来，中间是坐的地方
+    b = Builder("tack_saddle")
+    def seat(u, v):      # u -1..1 横向，v 0..1 从前到后
+        z = lerp(-0.25, 0.37, v)
+        ridge = 0.035 + 0.125 * math.exp(-((v - 0.03) / 0.085) ** 2) + 0.150 * math.exp(-((v - 0.97) / 0.10) ** 2)
+        x = 0.22 * u
+        y = 1.665 + ridge * (1.0 - 0.45 * u * u) - 0.075 * u * u
+        return Vector((x, y, z)), Vector((u * 0.5, 1.0, 0.0)).normalized()
+    b.sheet(seat, 6, 8, u0=-1.0, u1=1.0, shade=lambda v: 0.75 + 0.25 * abs(v - 0.5) * 2.0)
+    for v, nz in ((0.0, -1.0), (1.0, 1.0)):      # 鞍桥的前后两个立面
+        for i in range(6):
+            ua, ub = lerp(-1, 1, i / 6), lerp(-1, 1, (i + 1) / 6)
+            pa, _ = seat(ua, v)
+            pb, _ = seat(ub, v)
+            b.quad([pa, pb, Vector((pb.x, 1.58, pb.z)), Vector((pa.x, 1.58, pa.z))], Vector((0, 0, nz)), [0.7, 0.7, 0.5, 0.5])
+    b.build()
+
+    # 攀胸与鞧带：鞍前一条带子兜住马胸，鞍后一条兜住马臀
+    def strap(b, path, n, hgt=0.045, d=0.012):
+        for i in range(n):
+            t0, t1 = i / n, (i + 1) / n
+            (p0, o0), (p1, o1) = path(t0), path(t1)
+            up = Vector((0, hgt * 0.5, 0))
+            b.quad([p0 + o0 * d + up, p1 + o1 * d + up, p1 + o1 * d - up, p0 + o0 * d - up], o0 + o1, [1.0, 1.0, 0.75, 0.75])
+            b.quad([p0 + up, p1 + up, p1 + o1 * d + up, p0 + o0 * d + up], Vector((0, 1, 0)), [0.8] * 4)
+    b = Builder("tack_straps")
+    def breast(t):
+        ph = t * math.pi
+        return Vector((0.365 * math.cos(ph), 1.40 - 0.10 * math.sin(ph), -0.30 - 0.54 * math.sin(ph) ** 0.7)), Vector((math.cos(ph), 0.0, -math.sin(ph))).normalized()
+    def crupper(t):
+        ph = t * math.pi
+        return Vector((0.415 * math.cos(ph), 1.48 - 0.12 * math.sin(ph), 0.40 + 0.72 * math.sin(ph) ** 0.6)), Vector((math.cos(ph), 0.0, math.sin(ph))).normalized()
+    strap(b, breast, 10)
+    strap(b, crupper, 10)
+    b.build()
+
+    # 攀胸上垂的缨
+    b = Builder("tack_tassels")
+    for t in (0.3, 0.5, 0.7):
+        p, o = breast(t)
+        c = p + o * 0.03 + Vector((0, -0.03, 0))
+        for i in range(6):
+            a0, a1 = i / 6 * math.tau, (i + 1) / 6 * math.tau
+            def tp(a, r, y):
+                return c + Vector((r * math.cos(a), y, r * math.sin(a)))
+            am = (a0 + a1) * 0.5
+            out = Vector((math.cos(am), 0.2, math.sin(am)))
+            b.quad([tp(a0, 0.008, 0.0), tp(a1, 0.008, 0.0), tp(a1, 0.034, -0.10), tp(a0, 0.034, -0.10)], out, [0.7, 0.7, 1.0, 1.0])
+            b.quad([tp(a0, 0.034, -0.10), tp(a1, 0.034, -0.10), tp(a1, 0.0, -0.13), tp(a0, 0.0, -0.13)], out - Vector((0, 1, 0)), [1.0, 1.0, 0.6, 0.6])
+    b.build()
+
+    # 马镫：一个带踏板的环（右侧；左侧镜像着用）
+    b = Builder("stirrup")
+    C = Vector((0.0, 0.0, 0.0))
+    N = 8
+    def ringp(i, d):      # 立在 YZ 平面里的拱：下面平、上面圆
+        a = i / N * math.pi
+        return Vector((d, 0.115 * math.sin(a) ** 0.8, 0.062 * math.cos(a)))
+    for i in range(N):
+        for d0, d1, out in ((-0.012, 0.012, None),):
+            pa0, pa1 = ringp(i, -0.012), ringp(i + 1, -0.012)
+            pb0, pb1 = ringp(i, 0.012), ringp(i + 1, 0.012)
+            mid = (pa0 + pa1) * 0.5
+            o = Vector((0, mid.y, mid.z)).normalized() if mid.length > 1e-6 else Vector((0, 1, 0))
+            b.quad([pa0, pa1, pb1, pb0], o, [1.0] * 4)
+            ia0, ia1 = pa0 * 0.86, pa1 * 0.86
+            ib0, ib1 = pb0 * 0.86, pb1 * 0.86
+            ia0.x = ia1.x = -0.012
+            ib0.x = ib1.x = 0.012
+            b.quad([ia0, ia1, ib1, ib0], -o, [0.6] * 4)
+            b.quad([pa0, pa1, ia1, ia0], Vector((-1, 0, 0)), [0.8] * 4)
+            b.quad([pb0, pb1, ib1, ib0], Vector((1, 0, 0)), [0.8] * 4)
+    for sy, o in ((0.0, Vector((0, 1, 0))), (-0.014, Vector((0, -1, 0)))):      # 踏板
+        b.quad([Vector((-0.03, sy, -0.062)), Vector((0.03, sy, -0.062)), Vector((0.03, sy, 0.062)), Vector((-0.03, sy, 0.062))], o, [0.9 if sy == 0.0 else 0.5] * 4)
+    b.build()
+
+
 bpy.ops.wm.read_factory_settings(use_empty=True)
+make_tack()
 make_weapons()
 make_helm_g()
 make_limb("bracer", 0.05, 0.225, 0.049, 0.037, 2, 8)

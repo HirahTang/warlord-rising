@@ -2285,7 +2285,7 @@ func fx_hit(victim, from, amount: float, blocked: bool, parried: bool) -> void:
 			var np := CPUParticles3D.new()
 			np.one_shot = true
 			np.emitting = false
-			np.amount = 14
+			np.amount = 22
 			np.lifetime = 0.45
 			np.explosiveness = 1.0
 			np.direction = Vector3.UP
@@ -2295,16 +2295,27 @@ func fx_hit(victim, from, amount: float, blocked: bool, parried: bool) -> void:
 			np.gravity = Vector3(0, -9.0, 0)
 			np.scale_amount_min = 0.5
 			np.scale_amount_max = 1.2
-			var qm := SphereMesh.new()
-			qm.radius = 0.035
-			qm.height = 0.07
-			qm.radial_segments = 4
-			qm.rings = 2
+			# 飞溅的血点、火星：朝镜头的小软点，飞出去越来越小、越来越淡（原来是一颗颗红色小球）
+			var sc := Curve.new()
+			sc.add_point(Vector2(0.0, 1.0))
+			sc.add_point(Vector2(1.0, 0.25))
+			np.scale_amount_curve = sc
+			var fg := Gradient.new()
+			fg.set_color(0, Color(1, 1, 1, 1.0))
+			fg.set_color(1, Color(1, 1, 1, 0.0))
+			np.color_ramp = fg
+			var qm := QuadMesh.new()
+			qm.size = Vector2(0.11, 0.11)
 			var pmat := StandardMaterial3D.new()
+			pmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			pmat.vertex_color_use_as_albedo = true
 			pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			pmat.albedo_texture = _soft()
+			pmat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+			pmat.billboard_keep_scale = true
 			qm.material = pmat
 			np.mesh = qm
+			np.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			world.add_child(np)
 			fx_pool.append(np)
 		var p: CPUParticles3D = fx_pool[fx_i % fx_pool.size()]
