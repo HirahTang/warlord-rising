@@ -68,6 +68,8 @@ var think := 0.0
 var in_squad := false
 var hold_pos := Vector3.ZERO
 var fleeing := false
+var formed := false       # 还在阵里：跟着本阵的阵线走，敌人近了才散开冲上去
+var slot := Vector3.ZERO  # 在阵里的位置：x 横向，z 离阵头多深
 var los_cd := 0.0            # 弓手：隔多久看一次箭路通不通
 var los_block := false       # 眼下这个目标被墙、屋、树干挡着
 var los_hold := 0.0          # 刚换了个射得着的目标：这段时间里不改回“最近的那个”
@@ -566,6 +568,23 @@ func _physics_process(delta: float) -> void:
 				side_dir = (Vector3(-dn.z, 0, dn.x) * 0.8 + dn * 0.6).normalized()
 		else:
 			stuck_t = 0.0
+	# 野战：被自己人的后背挡住、够不着敌人的，不在后头干站着——往外侧斜着绕，从两翼包上去
+	elif battle.open_field and not battle.naval and not formed and not fleeing and attack_t < 0.0 and not mounted and not (is_player and not Game.autopilot):
+		if side_t > 0.0:
+			side_t -= delta
+			desired = side_dir * move_speed
+		elif desired.length() > 1.0 and get_real_velocity().length() < 0.6:
+			stuck_t += delta
+			if stuck_t > 0.45:
+				stuck_t = 0.0
+				side_t = randf_range(0.9, 1.5)
+				var dn2 := desired.normalized()
+				var out := 1.0 if get_instance_id() % 2 == 0 else -1.0
+				if is_instance_valid(target) and absf(position.x - target.position.x) > 1.5:
+					out = signf((position.x - target.position.x) * -dn2.z) if absf(dn2.z) > 0.3 else out
+				side_dir = (Vector3(-dn2.z, 0, dn2.x) * out * 0.85 + dn2 * 0.5).normalized()
+		else:
+			stuck_t = 0.0
 	# 被挤进门洞、其实要去别处（云梯、城外）的人：别顶着门洞的侧壁横走，先退出门洞再说
 	if battle.siege and zone == 0 and not yard and position.z < -46.4 and position.z > -55.4 and desired.z > -1.0 \
 			and absf(position.x) < GX + 0.3 and absf(desired.x) > 1.0 and not (is_player and not Game.autopilot):
@@ -743,6 +762,9 @@ func _ai(delta: float) -> Vector3:
 		blocking = false
 		flee_t += delta
 		if absf(position.z) > battle.z_max + (5.0 if battle.naval else 16.0) or ((battle.siege or battle.palace) and flee_t > 3.0):   # 逃出战场：隐藏但仍算幸存
+			if not battle.over:      # 仗还在打：这人逃出去了，不再算在场上
+				battle.on_flee(self)
+				return Vector3.ZERO
 			visible = false
 			set_physics_process(false)
 		return d * move_speed * 1.35
@@ -774,6 +796,19 @@ func _ai(delta: float) -> Vector3:
 					face(dh)
 					return dh.normalized() * move_speed
 				return Vector3.ZERO
+	if formed:
+		if not battle.form_on[team]:
+			formed = false
+		else:
+			# 列阵而进：弓手进了射程就地放箭，步卒十来米、骑兵三十米开外才散阵冲锋
+			var eng := (27.0 + shot_range) if is_ranged() else (32.0 if mounted else 11.0)
+			if battle.form_hit[team] and not is_ranged():      # 前头已经打起来了：后排一排接一排压上去，不站着看
+				eng += (battle.clock - battle.form_hit_t) * 4.0
+			if not has_t or td > eng:
+				return _form_move()
+			if not is_ranged():
+				formed = false
+				battle.form_broke(team)
 	if has_t and battle.siege and target.zone != zone and not is_ranged():
 		has_t = false
 	if not has_t:
@@ -828,6 +863,23 @@ func _ai(delta: float) -> Vector3:
 			start_attack(["slash_r", "slash_l", "chop", "thrust"][randi() % 4] if weapon != "spear" else ("thrust" if randf() < 0.75 else "chop"))
 		return Vector3.ZERO
 	return mv_to.normalized() * move_speed * (0.5 if blocking else 1.0)
+
+
+# 跟着阵线走：阵线往前推多快就走多快，再补上自己离位置差的那一截
+func _form_move() -> Vector3:
+	var adv := Vector3(0, 0, -1.0 if team == 0 else 1.0)
+	var d: Vector3 = battle.slot_pos(self) - position
+	d.y = 0
+	var v := d * 1.6
+	if battle.form_go[team]:
+		v += adv * battle.MARCH
+	var top := move_speed * 1.1
+	if v.length() > top:
+		v = v.normalized() * top
+	face(adv if d.length() < 2.0 else v)
+	if v.length() < 0.25:
+		return Vector3.ZERO
+	return v
 
 
 # ───────────── 攻城：登城、破门、入巷 ─────────────

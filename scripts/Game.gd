@@ -5423,13 +5423,26 @@ func post_days(a: String, b: String) -> int:
 
 # 沿己方城池从 a 到 b 要走几站；走不通返回 -1
 func post_eta(a: String, b: String) -> int:
-	var n := 0
-	while a != b:
-		a = _step_toward(a, b)
-		if a == "":
-			return -1
-		n += 1
-	return n
+	if a == b:
+		return 0
+	return int(_hops_from(b, a).get(a, -1))
+
+
+# 沿己方城池从 a 出发，到各城要走几站（走不到的不在表里）；给了 stop 就找到它为止
+func _hops_from(a: String, stop := "") -> Dictionary:
+	var d := {a: 0}
+	var queue: Array = [a]
+	var i := 0
+	while i < queue.size():
+		var c: String = queue[i]
+		i += 1
+		for n in adj[c]:
+			if not d.has(n) and cities[n].f == "player":
+				d[n] = int(d[c]) + 1
+				if n == stop:
+					return d
+				queue.append(n)
+	return d
 
 
 func _post_arrive(g: String) -> void:
@@ -5470,8 +5483,10 @@ func _step_toward(a: String, b: String) -> String:
 		return ""
 	var prev := {b: ""}
 	var queue: Array = [b]
-	while not queue.is_empty():
-		var c: String = queue.pop_front()
+	var i := 0
+	while i < queue.size():
+		var c: String = queue[i]
+		i += 1
 		for n in adj[c]:
 			if not prev.has(n) and cities[n].f == "player":
 				prev[n] = c
@@ -5635,13 +5650,16 @@ func _convoy_source(here: String, dest: String) -> String:
 	var best := ""
 	var be := 0
 	var bn := 0
+	var hops := _hops_from(here)
+	if not hops.has(dest):
+		return ""
 	for c in faction_cities("player"):
+		if not hops.has(c):
+			continue
 		var n := convoy_spare(c, dest)
 		if n < CONVOY_MIN:
 			continue
-		var e := post_eta(here, c)
-		if e < 0 or post_eta(c, dest) < 0:
-			continue
+		var e := int(hops[c])
 		if best == "" or e < be or (e == be and n > bn):
 			best = c
 			be = e
@@ -5652,18 +5670,41 @@ func _convoy_source(here: String, dest: String) -> String:
 # 将领自己挑去处：走得到的边城里最缺兵的一座（一样缺就挑近的）；need_src 时还得有地方抽得出兵
 func _convoy_dest(g: String, need_src: bool) -> String:
 	var here := str(gens[g].city)
+	var mine: Array = faction_cities("player")
+	var hops := _hops_from(here)      # 一次算好到各城的站数；城多了不能逐城再去寻路
+	var inb := {}      # 各城已在路上的兵
+	for o in gens:
+		if o != g and gens[o].has("convoy"):
+			var t := str(gens[o].convoy.to)
+			inb[t] = int(inb.get(t, 0)) + maxi(int(gens[o].convoy.men), int(gens[o].convoy.get("plan", 0)))
+	var srcs := 0      # 走得到、抽得出兵的城有几座；只有一座时它自己不能当去处
+	var only := ""
+	if need_src:
+		for c in mine:
+			if hops.has(c) and convoy_spare(c, "") >= CONVOY_MIN:
+				srcs += 1
+				only = c
+		if srcs == 0:
+			return ""
 	var best := ""
 	var bn := 0
 	var be := 0
-	for c in faction_cities("player"):
-		var n := convoy_need(c, g)
+	for c in mine:
+		if not hops.has(c) or (need_src and srcs == 1 and only == c):
+			continue
+		var cap := int(cities[c].cap)
+		var have := int(cities[c].troops) + int(inb.get(c, 0))
+		var foe := convoy_foe(c)
+		var n := 0
+		if have < foe:      # 吃亏的城排在只是接着屯兵的前线城前头
+			n = maxi(0, mini(foe * 6 / 5, cap * 3) - have)
+			if n >= CONVOY_MIN:
+				n += 1000000
+		elif convoy_front(c):
+			n = maxi(0, cap * 2 - have)
 		if n < CONVOY_MIN:
 			continue
-		if convoy_short(c, g):      # 吃亏的城排在只是接着屯兵的前线城前头
-			n += 1000000
-		var e := post_eta(here, c)
-		if e < 0 or (need_src and _convoy_source(here, c) == ""):
-			continue
+		var e := int(hops[c])
 		if best == "" or n > bn or (n == bn and e < be):
 			best = c
 			bn = n

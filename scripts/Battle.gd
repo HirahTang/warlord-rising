@@ -67,6 +67,16 @@ var wslots: Array = []          # 玩家带上阵的兵器（行囊里的主手�
 var loot: Array = []            # 本场缴获的物品
 var gens_down: Array = []       # 被玩家亲手击破的敌将
 var squad_res := {}             # 上阵的亲兵：名册序号 -> {alive, kills}
+const MARCH := 3.0              # 列阵行进的步速
+var form_on := [false, false]   # 这一方还列着阵
+var form_go := [false, false]   # 阵线眼下在往前推
+var form_z := [0.0, 0.0]        # 阵头在哪条线上
+var form_sq := [1.0, 1.0]       # 阵的进深：接敌后后排往前压紧
+var form_t := 0.0
+var form_hit := [false, false]  # 已经有人散阵冲上去了
+var form_hit_t := 0.0
+var can_rout := false           # 野战：撑不住的兵会各自溃逃
+var fled := [0, 0]              # 逃出战场的人（活着，不再回来）
 # 攻城战：城墙高度、云梯位置。区域 zone：0 城外 1 城头 2 城内
 const WALL_Y := 10.0
 const LADDER_X := [-64.0, -43.0, -23.0, 23.0, 43.0, 64.0]
@@ -216,6 +226,7 @@ func _ready() -> void:
 	elif terrain == "coast":
 		bio["water"] = false
 	_build_env()
+	_fx_setup()
 	_spawn_all()
 	if palace:      # 外城一战的伤带进宫城，不重新回满
 		var carry: Dictionary = b.get("gen_hp", {})
@@ -319,47 +330,290 @@ func _biome() -> Dictionary:
 	return d
 
 
+# 天空：上深下浅的底色，日头和日晕，几片不动的云
+func _sky_shader() -> Shader:
+	var sh := Shader.new()
+	sh.code = """shader_type sky;
+uniform vec3 top : source_color;
+uniform vec3 horizon : source_color;
+uniform vec3 ground : source_color;
+uniform sampler2D clouds : repeat_enable, filter_linear_mipmap;
+uniform float cover = 0.5;
+void sky() {
+	vec3 d = EYEDIR;
+	vec3 col = mix(horizon, top, pow(clamp(d.y, 0.0, 1.0), 0.5));
+	if (d.y < 0.0) {
+		col = mix(horizon, ground, clamp(-d.y * 5.0, 0.0, 1.0));
+	}
+	float sd = LIGHT0_ENABLED ? max(dot(d, LIGHT0_DIRECTION), 0.0) : 0.0;
+	if (d.y > 0.01) {
+		vec2 uv = d.xz / (d.y + 0.18) * 0.11;
+		float n = texture(clouds, uv).r * 0.65 + texture(clouds, uv * 2.7 + vec2(0.37, 0.11)).r * 0.35;
+		float c = smoothstep(cover, cover + 0.22, n) * smoothstep(0.01, 0.16, d.y);
+		float shade = smoothstep(cover + 0.1, cover + 0.4, n);
+		vec3 cc = mix(vec3(1.0), horizon * 0.8, shade * 0.6) * (0.85 + 0.5 * pow(sd, 3.0));
+		col = mix(col, cc, c * 0.9);
+		col += LIGHT0_COLOR * pow(sd, 900.0) * 6.0 * (1.0 - c);
+	}
+	col += LIGHT0_COLOR * pow(sd, 10.0) * 0.22;
+	COLOR = col;
+}
+"""
+	return sh
+
+
+# ───── 战场上的烟尘血雪：都是几张预先备好的小粒子轮着用 ─────
+
+var soft_tex: GradientTexture2D = null
+var dust_pool: Array = []
+var dust_i := 0
+var dust_t := 0.0
+var dust_col := Color.WHITE
+var mist_pool: Array = []
+var mist_i := 0
+var stain_pool: Array = []
+var stain_i := 0
+var snow_fx: CPUParticles3D = null
+
+func _soft() -> GradientTexture2D:
+	if soft_tex == null:
+		var g := Gradient.new()
+		g.set_color(0, Color(1, 1, 1, 1))
+		g.set_color(1, Color(1, 1, 1, 0))
+		g.add_point(0.45, Color(1, 1, 1, 0.55))
+		soft_tex = GradientTexture2D.new()
+		soft_tex.gradient = g
+		soft_tex.fill = GradientTexture2D.FILL_RADIAL
+		soft_tex.fill_from = Vector2(0.5, 0.5)
+		soft_tex.fill_to = Vector2(0.5, 0.0)
+		soft_tex.width = 64
+		soft_tex.height = 64
+	return soft_tex
+
+
+# 一团软边的烟：越飘越大、越淡
+func _puff(n: int, life: float, size: float, up: float, lit: bool) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.one_shot = true
+	p.emitting = false
+	p.amount = n
+	p.lifetime = life
+	p.explosiveness = 0.85
+	p.direction = Vector3.UP
+	p.spread = 75.0
+	p.initial_velocity_min = up * 0.4
+	p.initial_velocity_max = up
+	p.gravity = Vector3(0, 0.25, 0)
+	p.damping_min = 1.2
+	p.damping_max = 2.2
+	p.scale_amount_min = size * 0.6
+	p.scale_amount_max = size
+	var cv := Curve.new()
+	cv.add_point(Vector2(0.0, 0.35))
+	cv.add_point(Vector2(1.0, 1.0))
+	p.scale_amount_curve = cv
+	var g := Gradient.new()
+	g.set_color(0, Color(1, 1, 1, 0.0))
+	g.set_color(1, Color(1, 1, 1, 0.0))
+	g.add_point(0.15, Color(1, 1, 1, 1.0))
+	p.color_ramp = g
+	var q := QuadMesh.new()
+	q.size = Vector2.ONE
+	var m := StandardMaterial3D.new()
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX if lit else BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.vertex_color_use_as_albedo = true
+	m.albedo_texture = _soft()
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	m.billboard_keep_scale = true
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	q.material = m
+	p.mesh = q
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	world.add_child(p)
+	return p
+
+
+func _fx_setup() -> void:
+	var desert: bool = str(bio.name).contains("漠")
+	dust_col = Color("#f2f4f6") if bool(bio.snow) else Color(str(bio.g0)).lerp(Color("#cdb890") if desert else Color("#b3a384"), 0.75)
+	dust_col.a = 0.3 if desert else 0.2
+	if bool(bio.snow) and not palace:      # 雪天：镜头四周一直飘着雪
+		snow_fx = CPUParticles3D.new()
+		snow_fx.amount = 500
+		snow_fx.lifetime = 5.0
+		snow_fx.preprocess = 5.0
+		snow_fx.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		snow_fx.emission_box_extents = Vector3(22, 1, 22)
+		snow_fx.direction = Vector3(0.25, -1, 0.1)
+		snow_fx.spread = 12.0
+		snow_fx.initial_velocity_min = 2.2
+		snow_fx.initial_velocity_max = 3.6
+		snow_fx.gravity = Vector3.ZERO
+		snow_fx.scale_amount_min = 0.05
+		snow_fx.scale_amount_max = 0.11
+		var q := QuadMesh.new()
+		var m := StandardMaterial3D.new()
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.albedo_texture = _soft()
+		m.albedo_color = Color(1, 1, 1, 0.85)
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		m.billboard_keep_scale = true
+		q.material = m
+		snow_fx.mesh = q
+		snow_fx.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		snow_fx.local_coords = false
+		world.add_child(snow_fx)
+
+
+# 每隔一小会儿，给镜头附近跑着的人马脚下扬几团尘（骑兵的大些）
+func _fx_tick(delta: float) -> void:
+	if snow_fx != null:
+		snow_fx.position = cam.global_position + Vector3(0, 9, 0) - cam.global_transform.basis.z * 8.0
+	if palace or naval:
+		return
+	dust_t -= delta
+	if dust_t > 0.0:
+		return
+	dust_t = 0.07
+	for k in 3:
+		var us: Array = units[k % 2]
+		if us.is_empty():
+			continue
+		var u = us[randi() % us.size()]
+		if not is_instance_valid(u) or u.dead:
+			continue
+		var sp: float = Vector2(u.velocity.x, u.velocity.z).length()
+		if sp < (3.0 if u.mounted else 2.2) or u.position.distance_squared_to(cam_pos) > 80.0 * 80.0:
+			continue
+		if dust_pool.size() < 28:
+			dust_pool.append(_puff(5, 1.6, 1.0, 1.1, true))
+		var p: CPUParticles3D = dust_pool[dust_i % dust_pool.size()]
+		dust_i += 1
+		var big := 1.9 if u.mounted else 1.0
+		p.position = u.position + Vector3(0, 0.15, 0) - Vector3(u.velocity.x, 0, u.velocity.z).normalized() * 0.4
+		p.scale_amount_min = 0.7 * big
+		p.scale_amount_max = 1.3 * big
+		p.color = dust_col
+		p.restart()
+
+
+# 见血：一团血雾
+func _fx_mist(at: Vector3) -> void:
+	if mist_pool.size() < 10:
+		mist_pool.append(_puff(5, 0.55, 0.55, 1.6, false))
+	var p: CPUParticles3D = mist_pool[mist_i % mist_pool.size()]
+	mist_i += 1
+	p.position = at
+	p.color = Color(0.45, 0.03, 0.03, 0.55)
+	p.restart()
+
+
+# 倒下的地方留一摊血（至多留几十摊，多了旧的挪去新处）
+func _fx_stain(at: Vector3) -> void:
+	if palace or naval or at.distance_squared_to(cam_pos) > 70.0 * 70.0:
+		return
+	var d: Decal
+	if stain_pool.size() < 48:
+		d = Decal.new()
+		d.texture_albedo = _soft()
+		d.modulate = Color(0.32, 0.02, 0.02, 1.0)
+		d.albedo_mix = 0.85
+		d.upper_fade = 0.2
+		d.lower_fade = 0.2
+		d.cull_mask = 1
+		world.add_child(d)
+		stain_pool.append(d)
+	else:
+		d = stain_pool[stain_i % stain_pool.size()]
+	stain_i += 1
+	var r := randf_range(1.1, 2.0)
+	d.size = Vector3(r, 1.2, r * randf_range(0.7, 1.2))
+	d.position = Vector3(at.x, ground_y(at.x, at.z), at.z)
+	d.rotation.y = randf() * TAU
+
+
 func _build_env() -> void:
 	var env := Environment.new()
 	var sky := Sky.new()
-	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color(str(bio.sky))
-	sm.sky_horizon_color = Color(str(bio.fog))
-	sm.ground_horizon_color = Color(str(bio.fog))
-	sm.ground_bottom_color = Color(str(bio.g0)).darkened(0.2)
+	var fogc := Color(str(bio.fog))
+	var warm := Color("#ffe2b8")      # 日头偏西的暖光
+	var sm := ShaderMaterial.new()      # 天：上深下浅，有日晕，有几片云
+	sm.shader = _sky_shader()
+	sm.set_shader_parameter("top", Color(str(bio.sky)).darkened(0.12))
+	sm.set_shader_parameter("horizon", fogc.lerp(warm, 0.25))
+	sm.set_shader_parameter("ground", Color(str(bio.g0)).darkened(0.2))
+	sm.set_shader_parameter("cover", 0.42 if bool(bio.snow) else 0.52)
+	var cn := FastNoiseLite.new()
+	cn.seed = hash(str(b.to))
+	cn.frequency = 0.008
+	cn.fractal_octaves = 5
+	var ct := NoiseTexture2D.new()
+	ct.noise = cn
+	ct.seamless = true
+	sm.set_shader_parameter("clouds", ct)
 	sky.sky_material = sm
+	sky.radiance_size = Sky.RADIANCE_SIZE_64
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.9
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.ambient_light_energy = 0.7      # 背光的一面暗下去，人和地才有体积
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_white = 5.0
 	env.fog_enabled = true
-	env.fog_light_color = Color(str(bio.fog))
-	env.fog_density = float(bio.fogd)
+	env.fog_light_color = fogc.lerp(warm, 0.2)
+	env.fog_density = float(bio.fogd) * 0.55
+	env.fog_sky_affect = 0.35
+	env.fog_sun_scatter = 0.2      # 朝着日头看，远处泛一片金
+	env.fog_aerial_perspective = 0.35
+	env.fog_height = 6.0      # 低处的雾气浓些：洼地、河谷发白
+	env.fog_height_density = 0.004
+	env.volumetric_fog_enabled = true      # 光柱与尘霭
+	env.volumetric_fog_density = 0.0022
+	env.volumetric_fog_sky_affect = 0.15
+	env.volumetric_fog_albedo = fogc
+	env.volumetric_fog_anisotropy = 0.65
+	env.volumetric_fog_length = 140.0
+	env.volumetric_fog_ambient_inject = 0.4
 	env.ssao_enabled = true
-	env.ssao_radius = 1.2
-	env.ssao_intensity = 1.6
+	env.ssao_radius = 1.6
+	env.ssao_intensity = 2.4
+	env.ssao_power = 1.8
 	env.glow_enabled = true
-	env.glow_intensity = 0.5
-	env.glow_bloom = 0.05
+	env.glow_intensity = 0.55
+	env.glow_bloom = 0.08
+	env.glow_hdr_threshold = 1.1
 	env.adjustment_enabled = true
-	env.adjustment_contrast = 1.08
-	env.adjustment_saturation = 1.08
+	env.adjustment_contrast = 1.1
+	env.adjustment_saturation = 1.04
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 	sun = DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-48, 35, 0)
-	sun.light_energy = 1.35
-	sun.light_color = Color("#fff1dc")
+	sun.rotation_degrees = Vector3(-36, 110, 0)      # 日头低些、从侧面照：影子斜拖在地上，甲胄有明暗
+	sun.light_energy = 1.7
+	sun.light_color = Color("#ffe6c2")
+	sun.light_volumetric_fog_energy = 1.0
+	if bool(bio.snow):      # 雪地反光强：日头收一收，不然白成一片
+		sun.light_energy = 1.25
+		env.ambient_light_energy = 0.55
+	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 80.0
 	sun.directional_shadow_blend_splits = true
-	sun.shadow_blur = 1.4
+	sun.shadow_blur = 1.0
+	sun.shadow_normal_bias = 1.2
 	add_child(sun)
 	cam = Camera3D.new()
 	cam.fov = 68
 	cam.far = 900
+	var ca := CameraAttributesPractical.new()      # 远景略虚，近处的人更跳得出来
+	ca.dof_blur_far_enabled = true
+	ca.dof_blur_far_distance = 110.0
+	ca.dof_blur_far_transition = 220.0
+	ca.dof_blur_amount = 0.05
+	cam.attributes = ca
 	add_child(cam)
 	cam.make_current()
 
@@ -387,6 +641,17 @@ func _build_env() -> void:
 	gm.albedo_texture = nt
 	gm.uv1_scale = Vector3(30, 30, 1)
 	gm.roughness = 1.0
+	var bn := FastNoiseLite.new()      # 地面的坑洼：一张细碎的法线图，斜光下才看得出土地的质感
+	bn.frequency = 0.06
+	bn.fractal_octaves = 4
+	var bt := NoiseTexture2D.new()
+	bt.noise = bn
+	bt.seamless = true
+	bt.as_normal_map = true
+	bt.bump_strength = 5.0
+	gm.normal_enabled = true
+	gm.normal_texture = bt
+	gm.normal_scale = 0.55
 	ground.material_override = gm
 	world.add_child(ground)
 
@@ -502,8 +767,7 @@ func _grass(rng: RandomNumberGenerator, snow: bool) -> void:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
-	var blade := HumanoidScript.cyl(0.0, 0.05, 0.3, 3)
-	mm.mesh = blade
+	mm.mesh = _tuft(rng)
 	mm.instance_count = n
 	var c0 := Color(str(bio.g0)).darkened(0.12)
 	var c1 := Color(str(bio.g1)).lightened(0.04)
@@ -531,9 +795,30 @@ func _grass(rng: RandomNumberGenerator, snow: bool) -> void:
 	var gm := StandardMaterial3D.new()
 	gm.vertex_color_use_as_albedo = true
 	gm.roughness = 1.0
+	gm.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mi.material_override = gm
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	world.add_child(mi)
+
+
+# 一簇草：几片细长的叶子朝四面歪着，根深梢浅
+func _tuft(rng: RandomNumberGenerator) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in 6:
+		var a := TAU * i / 6.0 + rng.randf_range(-0.4, 0.4)
+		var out := Vector3(cos(a), 0, sin(a))
+		var side := Vector3(-out.z, 0, out.x) * 0.028
+		var root := out * rng.randf_range(0.0, 0.05)
+		var tip := root + out * rng.randf_range(0.06, 0.2) + Vector3(0, rng.randf_range(0.28, 0.5), 0)
+		st.set_normal(Vector3.UP)      # 法线一律朝上：草和地一个受光，不会一片片发黑
+		st.set_color(Color(0.55, 0.55, 0.55))
+		st.add_vertex(root - side - Vector3(0, 0.1, 0))
+		st.set_color(Color(0.55, 0.55, 0.55))
+		st.add_vertex(root + side - Vector3(0, 0.1, 0))
+		st.set_color(Color(1.15, 1.15, 1.0))
+		st.add_vertex(tip)
+	return st.commit()
 
 
 # 生成地势并铺一张跟着起伏的地面网格
@@ -1732,6 +2017,8 @@ func _spawn_all() -> void:
 		var z0 := spread * back
 		if siege:      # 攻方在远处列阵；出城的守军背靠城墙
 			z0 = 52.0 if team == 0 else -22.0
+		var soldier_kind := "bandit" if (b.type == "bandit" and team == 0) else "soldier"
+		var in_form: bool = open_field and not naval and soldier_kind == "soldier"      # 正规军在野地里列阵而进；山贼一拥而上
 		var gl: Array = gen_lists[team]
 		for i in gl.size():
 			var g = Game.gens.get(gl[i], null)
@@ -1742,12 +2029,14 @@ func _spawn_all() -> void:
 			_add_unit(team, "general", Vector3((i % 8 - (gin - 1) / 2.0) * 6.0, 0, z0 - back * (2.0 - grow * 4.0)), gl[i], war, _general_weapon(gl[i]), (war >= 80 or gcoat != "") and not palace, gcoat)
 			gens_alive[team] += 1
 			had_gens[team] = true
-		var soldier_kind := "bandit" if (b.type == "bandit" and team == 0) else "soldier"
 		var big_squad: bool = team == pteam and ridx.size() > 24      # 亲兵多了就居中列阵
 		var px := (x_lim - 6.5) if palace else (0.0 if big_squad else 13.0)
-		var sq_cols := 6 if (palace or not big_squad) else 12
+		var sq_cols := 6 if (palace or not big_squad) else (20 if in_form else 12)
 		var vet_lv := float(b.get("att_vet" if team == 0 else "def_vet", 0.0))
 		var pz := z0 - back * 3.0
+		if in_form and team == pteam:      # 你和亲兵站在大阵前头，不和阵里的人叠在一处
+			var sq_rows := (mini(ridx.size(), n[team]) + sq_cols - 1) / sq_cols
+			pz = z0 - back * (5.3 + maxi(0, sq_rows - 1) * 1.6)
 		var sq := 0
 		if team == pteam:
 			wslots = Game.weapon_slots()
@@ -1763,6 +2052,12 @@ func _spawn_all() -> void:
 				roster.append(Game.player.squad[ri0])
 		var rest: int = n[team] - sq
 		var n_cav := 0 if (b.type == "bandit" or palace) else int(rest * 0.15)
+		# 列阵：近战在前排成横阵（宽约为深的三倍），弓手另成几排跟在后面，骑兵分两列护在两翼
+		var f_foot: int = rest - n_cav
+		var f_bow := int(f_foot * 0.22)
+		var f_mel: int = f_foot - f_bow
+		var f_cols := clampi(ceili(sqrt(maxf(1.0, f_mel) * 3.0)), 10, 44)
+		var f_rows: int = (f_mel + f_cols - 1) / f_cols
 		for i in n[team]:
 			var pos: Vector3
 			var wpn := "spear"
@@ -1778,12 +2073,21 @@ func _spawn_all() -> void:
 					# 骑兵列于两翼
 					var side := -1.0 if j % 2 == 0 else 1.0
 					pos = Vector3(side * (19.0 + (j / 2) * 2.4), 0, z0 + back * 1.0)
+					if in_form:
+						pos = Vector3(side * (f_cols * 0.75 + 6.0 + (j / 4) * 2.4), 0, z0 + back * (1.0 + ((j / 2) % 2) * 2.8))
 					wpn = "spear" if j % 3 != 2 else "glaive"
 					mt = true
 				else:
 					j -= n_cav
 					var foot: int = rest - n_cav
 					pos = Vector3((j % cols - (cols - 1) / 2.0) * 1.8 + randf_range(-0.2, 0.2), 0, z0 + back * (1.5 + (j / cols) * 1.8))
+					if in_form:
+						var fj: int = j if j < f_mel else j - f_mel
+						var ftot: int = f_mel if j < f_mel else f_bow
+						var frow: int = fj / f_cols
+						var fin: int = mini(f_cols, ftot - frow * f_cols)      # 这一排站几个：末排不满就居中
+						var fz := 1.5 + frow * 1.5 if j < f_mel else 1.5 + f_rows * 1.5 + 2.5 + frow * 1.6
+						pos = Vector3((fj % f_cols - (fin - 1) / 2.0) * 1.5 + randf_range(-0.12, 0.12), 0, z0 + back * fz)
 					# 前排刀盾与长枪相间，最后两成是弓手
 					if j >= foot - int(foot * 0.22):
 						wpn = "bow"
@@ -1813,6 +2117,16 @@ func _spawn_all() -> void:
 		initial[team] = units[team].size() + pool[team]
 		if team == pteam:
 			next_roster = sq
+		if in_form:      # 各人记下自己在阵里的位置；阵头 = 站得最靠前的那一个
+			var lead := INF
+			for u in units[team]:
+				lead = minf(lead, (u.position.z - z0) * back)
+			for u in units[team]:
+				u.slot = Vector3(u.position.x, 0, (u.position.z - z0) * back - lead)
+				u.formed = true
+			form_z[team] = z0 + back * lead
+			form_on[team] = true
+	can_rout = open_field and not naval
 
 
 # 增援：场上的人少于上限、后面还有人，就从本阵后方补上来
@@ -1883,6 +2197,8 @@ func nearest_enemy(f):
 		var d: float = f.position.distance_squared_to(e.position)
 		if e.is_player:
 			d *= 1.3
+		if e.fleeing:      # 先打还在打的，逃的放在后头
+			d *= 4.0
 		if d < best_d:
 			best_d = d
 			best = e
@@ -1996,6 +2312,8 @@ func fx_hit(victim, from, amount: float, blocked: bool, parried: bool) -> void:
 		p.position = at
 		p.color = Color("#ffd98a") if blocked else Color("#9a1010")
 		p.restart()
+		if not blocked:
+			_fx_mist(at)
 	if not mine:
 		return
 	if from != player:
@@ -2131,6 +2449,7 @@ func _physics_process(delta: float) -> void:
 	cam_pos = cam.global_position
 	cam_fwd = -cam.global_transform.basis.z
 	_grid_build()
+	_form_tick(delta)
 	for a in arrows.duplicate():
 		var n: Node3D = a.n
 		a.life -= delta
@@ -2277,6 +2596,83 @@ func crowd_block(f, v: Vector3, delta: float) -> Vector3:
 	return Vector3(vx, 0.0, vz)
 
 
+# ───────────── 列阵 ─────────────
+func slot_pos(f) -> Vector3:
+	var t: int = f.team
+	return Vector3(f.slot.x, 0.0, form_z[t] + (1.0 if t == 0 else -1.0) * f.slot.z * form_sq[t])
+
+
+# 阵线往前推：前头离敌人还远就走，贴上了就停住、后排压紧；敌人没剩几个或是久不接战，就散阵各自为战
+func _form_tick(delta: float) -> void:
+	form_t -= delta
+	var upd := form_t <= 0.0
+	if upd:
+		form_t = 0.4
+	for t in 2:
+		if not form_on[t] or over:
+			continue
+		var back := 1.0 if t == 0 else -1.0
+		if upd:
+			var ds: Array = []
+			for e in units[1 - t]:
+				if not e.dead and not e.fleeing:
+					ds.append(maxf(0.0, back * (form_z[t] - e.position.z)))
+			ds.sort()
+			# 看第六近的敌人，不看最近的：一两骑冲到跟前，不至于让全阵停步
+			form_go[t] = not ds.is_empty() and float(ds[mini(5, ds.size() - 1)]) > 9.0 and back * form_z[t] > -(z_max - 30.0)
+			if ds.size() < 6 or (form_hit[t] and clock - maxf(last_hit_t, form_hit_t) > 8.0):
+				form_on[t] = false
+				continue
+		if form_go[t]:
+			form_z[t] -= back * MARCH * delta
+			form_sq[t] = move_toward(form_sq[t], 1.0, delta * 0.2)
+		else:
+			form_sq[t] = move_toward(form_sq[t], 0.72, delta * 0.15)
+
+
+# 头一批人散阵冲上去：喊杀声起
+func form_broke(team: int) -> void:
+	if form_hit[team]:
+		return
+	form_hit[team] = true
+	form_hit_t = clock
+	if not form_hit[1 - team]:
+		Sfx.play("horn", -6.0)
+
+
+# 逃出战场的人：活着，但这一仗不再回来
+func on_flee(f) -> void:
+	units[f.team].erase(f)
+	fled[f.team] += 1
+	f.queue_free()
+
+
+# 军心动摇：人数掉到快要溃败时，身边敌众我寡的兵会先各自逃散（将领、你的亲兵不逃）
+func _waver(team: int, frac: float, rf: float) -> void:
+	if not can_rout or frac > rf + 0.15 or (team == 1 and last_stand):
+		return
+	var us: Array = units[team]
+	for i in 4:
+		if us.is_empty():
+			return
+		var u = us[randi() % us.size()]
+		if u.dead or u.fleeing or u.is_general or u.is_player or u.in_squad:
+			continue
+		var odds := 0
+		for e in units[1 - team]:
+			if not e.dead and e.position.distance_squared_to(u.position) < 81.0:
+				odds += 1
+		if odds == 0:
+			continue
+		for m in us:
+			if m != u and not m.dead and not m.fleeing and m.position.distance_squared_to(u.position) < 81.0:
+				odds -= 1
+		if odds > 0:
+			u.fleeing = true
+			u.formed = false
+			u.blocking = false
+
+
 func soldiers_alive(team: int) -> int:
 	var c := 0
 	for u in units[team]:
@@ -2287,6 +2683,7 @@ func soldiers_alive(team: int) -> int:
 
 func on_death(f, from) -> void:
 	units[f.team].erase(f)
+	_fx_stain(f.position)
 	if f.is_general:
 		gens_alive[f.team] -= 1
 		_msg(Lang.t("%s军大将【%s】败退！") % [names[f.team], f.gname])
@@ -2359,9 +2756,13 @@ func _fresh(id: String) -> String:
 
 func _check_rout() -> void:
 	for team in 2:
-		var cnt: int = units[team].size() + pool[team]
+		var cnt: int = pool[team]
+		for u in units[team]:      # 正在逃的不算还在打的
+			if not u.fleeing:
+				cnt += 1
 		var frac := cnt / float(maxi(1, initial[team]))
 		var rf: float = Game.rout_frac() if (team == pteam and b.type != "arena") else 0.2      # 自己这边看士气
+		_waver(team, frac, 0.5 if (had_gens[team] and _real_gens(team) and gens_alive[team] <= 0) else rf)      # 主将没了，一半人就撑不住
 		var routed: bool = frac <= rf or (had_gens[team] and _real_gens(team) and gens_alive[team] <= 0 and frac <= 0.5)
 		if team == 1 and last_stand:
 			routed = false      # 无路可退，战至最后一人
@@ -2404,7 +2805,7 @@ func _finish_numeric() -> void:
 func _make_result() -> void:
 	var left := [0, 0]
 	for team in 2:
-		var alive := minf(troops[team], soldiers_alive(team) + pool[team])
+		var alive := minf(troops[team], soldiers_alive(team) + pool[team] + fled[team])
 		if team == winner:
 			alive = alive * 0.75 if numeric else alive + 0.3 * (troops[team] - alive)
 		else:
@@ -2482,6 +2883,7 @@ func _process(delta: float) -> void:
 		return
 	clock += delta
 	warn_t -= delta
+	_fx_tick(delta)
 	if is_instance_valid(player):
 		Sfx.listener = player.position
 	if siege:
@@ -2711,6 +3113,9 @@ func _set_order(o: int) -> void:
 		for u in units[pteam]:
 			if u.in_squad and (order_sel == "all" or order_sel == group_of(u)):
 				u.hold_pos = u.position
+	for u in units[pteam]:      # 下了号令就出阵听令：不再跟着大阵走
+		if (u.in_squad or u.is_player) and (order_sel == "all" or order_sel == group_of(u)):
+			u.formed = false
 	_msg(Lang.t("%s：%s") % [_sel_name(order_sel), [Lang.t("冲锋"), Lang.t("跟随"), Lang.t("坚守")][o]])
 
 

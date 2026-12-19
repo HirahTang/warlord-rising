@@ -19,6 +19,7 @@ var land: PackedVector2Array
 var isles: Array = []
 var lakes: Array = []
 var rng := RandomNumberGenerator.new()
+var _threats: Array = []     # 这一步里会截路的队伍（山贼、敌军）
 var _convoys: Array = []     # 这一步里你麾下在路上的队伍（给山贼、敌军巡逻队找目标用）
 # 高度图（tools/gen_map.py 生成）：每像素 1/16 度，R、G 合成高度，B 林木，A 干旱
 const H_LON0 := -18.0
@@ -160,6 +161,12 @@ func find(id: int):
 
 func remove(p) -> void:
 	parties.erase(p)
+	p["gone"] = true
+
+
+# 这支队伍还在不在图上（比 parties.has 快得多：那个要拿整张表逐队比）
+func alive(p: Dictionary) -> bool:
+	return not p.get("gone", false)
 	if encounter == p:
 		encounter = null
 
@@ -324,8 +331,9 @@ func step(st: float) -> void:
 	var pstr := float(Game.party_men()) * (1.0 + 0.06 * Game.army_vet())
 	_sync_escorts(ppos, outside, st)
 	_convoys = parties.filter(func(x): return x.kind == "convoy")
+	_threats = parties.filter(func(x): return x.kind != "convoy" and x.kind != "escort" and x.kind != "caravan" and hostile(x))      # 每步只认一次敌我：路上的队伍多了，逐队再问太慢
 	for p in parties.duplicate():
-		if not parties.has(p) or p.kind == "escort":
+		if not alive(p) or p.kind == "escort":
 			continue
 		p.cool = maxf(0.0, float(p.cool) - st)
 		if p.kind == "army":
@@ -336,7 +344,7 @@ func step(st: float) -> void:
 			_trade_run(p, st, ppos, outside, pstr)
 		else:
 			_roam(p, st, ppos, outside, pstr)
-		if outside and encounter == null and Game.pending_battle == null and parties.has(p) and float(p.cool) <= 0.0 \
+		if outside and encounter == null and Game.pending_battle == null and alive(p) and float(p.cool) <= 0.0 \
 				and hostile(p) and pos_of(p).distance_to(ppos) < CONTACT:
 			encounter = p
 	if live:
@@ -432,11 +440,11 @@ func _convoy_run(p: Dictionary, st: float) -> void:
 			return
 		if _toward(p, city_pos(hop), 1.0, st, false) and pos_of(p).distance_to(city_pos(hop)) < 0.12:
 			Game.road_reached(p)
-	if not parties.has(p):
+	if not alive(p):
 		return
-	for o in parties:
-		if o.kind != "convoy" and o.kind != "escort" and o.kind != "caravan" and float(o.cool) <= 0.0 and hostile(o) \
-				and pos_of(o).distance_to(pos_of(p)) < CONTACT:
+	var at := pos_of(p)
+	for o in _threats:
+		if float(o.cool) <= 0.0 and pos_of(o).distance_to(at) < CONTACT and alive(o):
 			Game.road_clash(p, o)
 			return
 
