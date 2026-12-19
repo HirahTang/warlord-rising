@@ -112,10 +112,23 @@ var face: Array = []      # 脸型参数；空着就按姓名（或随机）生�
 var face_key := ""        # 生成长相的种子（亲兵用名册上的姓名）
 var face_mi: MeshInstance3D
 var cape_mi: MeshInstance3D
+var guard_m: Material = null      # 顿项（盔后的护颈）用的材质：札甲兵和身甲一色
 var unarmed := false      # 空手（城里的百姓、逛街时的你）：双臂也交给动捕
 
 
 # ───────────── 网格与材质缓存 ─────────────
+
+# Blender 里做的甲胄网格（tools/blender/make_armor.py 生成，原创）：札甲身、裙甲、披膊、铁胄
+static var _armor := {}
+
+static func armor(id: String) -> Mesh:
+	if _armor.is_empty():
+		var sc: Node = (load("res://assets/armor/armor.glb") as PackedScene).instantiate()
+		for mi in sc.find_children("*", "MeshInstance3D", true, false):
+			_armor[str(mi.name)] = mi.mesh
+		sc.free()
+	return _armor[id]
+
 
 static func box(sz: Vector3) -> Mesh:
 	var k := "b%s" % sz
@@ -171,6 +184,7 @@ static func mat(c: Color, metallic := 0.0) -> StandardMaterial3D:
 		m.albedo_color = c
 		m.metallic = metallic
 		m.roughness = 0.4 if metallic > 0.0 else 0.9
+		m.vertex_color_use_as_albedo = true      # 甲片的明暗烘在顶点色里；没有顶点色的零件按白色算
 		_mats[k] = m
 	return _mats[k]
 
@@ -219,6 +233,8 @@ static func look_for(cul: String, era: String) -> Dictionary:
 				d.merge({"chest": "mirror2", "sh": "big"}, true)
 			elif era == "wudai":      # 范阳笠、凤翅盔
 				d.merge({"chest": "mirror2", "sh": "big", "helm": "li", "helm_g": "wing"}, true)
+			elif era == "sanguo":     # 汉末：札甲
+				d["chest"] = "lamellar"
 			d["feather"] = cul == "korea"
 		"wa":
 			if era == "zhanguo" or era == "sanguo":      # 弥生：贯头衣、美豆良、木盾
@@ -466,6 +482,10 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 	if gear.has("tint"):      # 这件甲自己的成色
 		plate = mat(Color(str(gear.tint)), 0.55)
 	var sk := str(look.skirt)
+	if look.chest == "lamellar" and kind != "bandit":      # 札甲：漆色甲片，不反光
+		if not gear.has("tint"):
+			plate = mat(color.lightened(0.12))
+		guard_m = plate
 	# 身上四块颜色：皮肤、上衣、裤、靴
 	var by_c := {"iron": Color(str(look.metal)), "bronze": Color(str(look.metal)), "leather": Color("#4a3322"), "skin": skin_c, "cloth": color.darkened(0.5)}
 	var tunic_c := color.darkened(0.1)
@@ -487,6 +507,8 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 			pants_c = skin_c
 		if look.chest == "none" and look.arm == "skin" and not elite:
 			tunic_c = skin_c      # 赤膊
+		elif look.chest == "lamellar":
+			tunic_c = color.darkened(0.38)      # 甲下的战袍压暗，衬出甲片
 	_setup_body(skin_c, tunic_c, pants_c, boots_c)
 
 	# 腰带与下裳：裙甲 / 长袍 / 短裙 / 纱笼
@@ -510,10 +532,13 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 		elif sk == "long":
 			bm = plate
 			fw = 0.3
-		part(hips, box(Vector3(fw, ln, 0.03)), fm, Vector3(0, 0.02 - ln / 2, -0.15), Vector3(-0.12, 0, 0))
-		part(hips, box(Vector3(fw + 0.02, ln - 0.02, 0.03)), bm, Vector3(0, 0.02 - ln / 2, 0.15), Vector3(0.12, 0, 0))
-		part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(-0.24, 0.02 - ln / 2, 0), Vector3(0, 0, -0.14))
-		part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(0.24, 0.02 - ln / 2, 0), Vector3(0, 0, 0.14))
+		if sk == "plates" or sk == "long":      # 裙甲：前后左右四片甲片缀成的下裳
+			part(hips, armor("skirt"), plate, Vector3(0, 0.03, 0), Vector3.ZERO, Vector3(1, ln, 1))
+		else:
+			part(hips, box(Vector3(fw, ln, 0.03)), fm, Vector3(0, 0.02 - ln / 2, -0.15), Vector3(-0.12, 0, 0))
+			part(hips, box(Vector3(fw + 0.02, ln - 0.02, 0.03)), bm, Vector3(0, 0.02 - ln / 2, 0.15), Vector3(0.12, 0, 0))
+			part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(-0.24, 0.02 - ln / 2, 0), Vector3(0, 0, -0.14))
+			part(hips, box(Vector3(0.03, ln - 0.02, 0.2)), fm, Vector3(0.24, 0.02 - ln / 2, 0), Vector3(0, 0, 0.14))
 		if sk == "kilt":      # 皮条裙上压一道本色
 			part(hips, box(Vector3(0.44, 0.07, 0.3)), limb, Vector3(0, -0.03, 0))
 
@@ -539,11 +564,12 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 				part(chest, ball(1.0), mat(color.lerp(Color("#5a3a22"), 0.55)), Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
 				for y in [0.2, 0.32, 0.44]:
 					part(chest, cyl(1.0, 1.0, 0.012, 14), leather, Vector3(0, y, 0), Vector3.ZERO, Vector3(0.235 - absf(y - 0.31) * 0.2, 1, 0.175 - absf(y - 0.31) * 0.15))
-			"scale":
-				part(chest, ball(1.0), scale_m, Vector3(0, 0.31, 0.0), Vector3.ZERO, shell)
-				for y in [0.18, 0.26, 0.34, 0.42]:
-					part(chest, cyl(1.0, 1.0, 0.01, 14), mat(Color(str(look.metal)), 0.6), Vector3(0, y, 0), Vector3.ZERO, Vector3(0.236 - absf(y - 0.31) * 0.22, 1, 0.176 - absf(y - 0.31) * 0.16))
-				part(chest, cyl(1.0, 1.0, 0.05, 14), trim, Vector3(0, 0.1, 0), Vector3.ZERO, Vector3(0.22, 1, 0.16))
+			"lamellar":      # 札甲：一排排甲片压着缀成，漆成本军的颜色
+				part(chest, armor("cuirass"), plate, Vector3.ZERO)
+				part(chest, armor("cuirass_trim"), gold if elite else leather, Vector3.ZERO)
+			"scale":         # 铁札甲：本色
+				part(chest, armor("cuirass"), scale_m, Vector3.ZERO)
+				part(chest, armor("cuirass_trim"), trim, Vector3.ZERO)
 			"bands":
 				for y in [0.15, 0.26, 0.37, 0.47]:
 					part(chest, cyl(1.0, 1.0, 0.095, 14), steel, Vector3(0, y, 0), Vector3.ZERO, Vector3(0.24 - absf(y - 0.3) * 0.15, 1, 0.18 - absf(y - 0.3) * 0.12))
@@ -554,9 +580,10 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 			_:      # 不披甲：斜挎一条布带
 				part(chest, box(Vector3(0.09, 0.6, 0.02)), white, Vector3(0, 0.28, -0.15), Vector3(0, 0, 0.62))
 		match str(look.sh):
-			"ball":
-				for sx in [-1.0, 1.0]:
-					part(chest, ball(0.1), trim, Vector3(sx * 0.27, 0.49, 0), Vector3.ZERO, Vector3(1, 0.55, 1.25))
+			"ball":      # 披膊
+				var pm: Material = trim if (elite or look.chest != "lamellar") else plate
+				part(chest, armor("pauldron_r"), pm, Vector3.ZERO)
+				part(chest, armor("pauldron_l"), pm, Vector3.ZERO)
 			"big":
 				for sx in [-1.0, 1.0]:
 					part(chest, ball(0.13), trim, Vector3(sx * 0.29, 0.5, 0), Vector3.ZERO, Vector3(1.05, 0.62, 1.15))
@@ -570,6 +597,14 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 				for sx in [-1.0, 1.0]:
 					for k in 2:
 						part(chest, box(Vector3(0.17, 0.035, 0.3)), steel, Vector3(sx * 0.27, 0.53 - k * 0.05, 0), Vector3(0, 0, -sx * 0.25))
+	# 臂鞲、胫甲：铁的才做出甲片来（皮的、布的只是颜色）。只给将领和你做——每件要多挂一根骨头上的节点，几百个兵都挂帧率掉一半
+	if elite:
+		if look.arm == "iron":
+			for i in 2:
+				part(_attach("DEF-forearm" + (".R" if i == 0 else ".L"), Transform3D.IDENTITY), armor("bracer"), iron, Vector3.ZERO)
+		if look.shin == "iron":
+			for i in 2:
+				part(_attach("DEF-shin" + (".R" if i == 0 else ".L"), Transform3D.IDENTITY), armor("greave"), iron, Vector3.ZERO)
 	if elite:
 		var cape_c := Color("#b01818") if kind == "player" else color.darkened(0.35)
 		cape_mi = part(back_node, box(Vector3(0.54, 0.95, 0.03)), mat(cape_c), Vector3(0, -0.22, 0.04), Vector3(-0.12, 0, 0))
@@ -630,11 +665,11 @@ func _headgear(id: String, hm: Material, gold: Material, plume: Material, hair: 
 		"none":     # 不戴盔：束发
 			part(head, ball(0.05), hair, Vector3(0, 0.125, 0.05), Vector3.ZERO, Vector3(1, 0.85, 1))
 			part(head, cyl(0.03, 0.035, 0.02, 10), plume, Vector3(0, 0.09, 0.05))
-		"han":
-			part(head, ball(0.143), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.85, 1.05))
-			part(head, cyl(0.175, 0.185, 0.02, 12), hm, Vector3(0, 0.05, -0.01))
-			part(head, box(Vector3(0.24, 0.15, 0.03)), hm, Vector3(0, -0.04, 0.125))     # 护颈（背面）
-			part(head, ball(0.03), plume, Vector3(0, 0.18, 0.01))
+		"han":      # 铁胄：圆顶、盔檐，甲片缀的顿项垂到肩
+			part(head, armor("helm"), hm, Vector3.ZERO)
+			part(head, armor("helm_guard"), guard_m if guard_m != null else hm, Vector3.ZERO)
+			part(head, armor("helm_trim"), hm, Vector3.ZERO)
+			part(head, ball(0.03), plume, Vector3(0, 0.235, 0.01))
 		"bun":      # 发髻、皮弁
 			part(head, ball(0.134), hair, Vector3(0, 0.035, 0.02))
 			part(head, ball(0.14), brown, Vector3(0, 0.07, 0.02), Vector3.ZERO, Vector3(1, 0.62, 1.02))
@@ -776,13 +811,10 @@ func _headgear(id: String, hm: Material, gold: Material, plume: Material, hair: 
 			part(head, box(Vector3(0.26, 0.16, 0.03)), hm, Vector3(0, -0.04, 0.13))
 			part(head, box(Vector3(0.03, 0.1, 0.2)), plume, Vector3(0, 0.2, 0.02))
 		_:          # han_g、wing：中原将盔
-			part(head, ball(0.146), hm, Vector3(0, 0.05, 0.01), Vector3.ZERO, Vector3(1, 0.9, 1.05))
-			part(head, cyl(0.15, 0.15, 0.03, 12), gold, Vector3(0, 0.04, 0))
-			part(head, box(Vector3(0.03, 0.13, 0.11)), hm, Vector3(-0.13, -0.03, 0.01))    # 护颊
-			part(head, box(Vector3(0.03, 0.13, 0.11)), hm, Vector3(0.13, -0.03, 0.01))
-			part(head, box(Vector3(0.26, 0.16, 0.03)), hm, Vector3(0, -0.04, 0.13))
-			part(head, cyl(0.012, 0.02, 0.12), gold, Vector3(0, 0.22, 0.01))
-			part(head, ball(0.06), plume, Vector3(0, 0.3, 0.03), Vector3.ZERO, Vector3(0.7, 1.5, 1.2))
+			part(head, armor("helm_g"), hm, Vector3.ZERO)
+			part(head, armor("helm_g_guard"), guard_m if guard_m != null else hm, Vector3.ZERO)      # 护颈连护颊
+			part(head, armor("helm_g_trim"), gold, Vector3.ZERO)      # 鎏金盔檐、额饰、盔脊、盔尖
+			part(head, armor("plume"), plume, Vector3.ZERO)
 			if id == "wing":      # 凤翅
 				for sx in [-1.0, 1.0]:
 					part(head, box(Vector3(0.02, 0.1, 0.16)), gold, Vector3(sx * 0.155, 0.09, 0.03), Vector3(0.5, 0, -sx * 0.3))
@@ -1282,16 +1314,19 @@ static func _merge(list: Array) -> ArrayMesh:
 		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
 		var mt: Material = c.material_override
 		if not by_mat.has(mt):
-			by_mat[mt] = [PackedVector3Array(), PackedVector3Array(), PackedInt32Array()]
+			by_mat[mt] = [PackedVector3Array(), PackedVector3Array(), PackedInt32Array(), PackedColorArray()]
 			order.append(mt)
 		var dst: Array = by_mat[mt]
 		var ov: PackedVector3Array = dst[0]
 		var on: PackedVector3Array = dst[1]
 		var oi: PackedInt32Array = dst[2]
+		var oc: PackedColorArray = dst[3]
+		var cs = arr[Mesh.ARRAY_COLOR]
 		var base := ov.size()
 		for i in vs.size():
 			ov.append(xf * vs[i])
 			on.append((nb * ns[i]).normalized())
+			oc.append(cs[i] if cs != null else Color.WHITE)
 		var cnt := idx.size() if not idx.is_empty() else vs.size()
 		for t in range(0, cnt - 2, 3):
 			var a := base + (idx[t] if not idx.is_empty() else t)
@@ -1307,6 +1342,7 @@ static func _merge(list: Array) -> ArrayMesh:
 		dst[0] = ov
 		dst[1] = on
 		dst[2] = oi
+		dst[3] = oc
 	var out := ArrayMesh.new()
 	for mt in order:
 		var a2: Array = []
@@ -1314,6 +1350,7 @@ static func _merge(list: Array) -> ArrayMesh:
 		a2[Mesh.ARRAY_VERTEX] = by_mat[mt][0]
 		a2[Mesh.ARRAY_NORMAL] = by_mat[mt][1]
 		a2[Mesh.ARRAY_INDEX] = by_mat[mt][2]
+		a2[Mesh.ARRAY_COLOR] = by_mat[mt][3]
 		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a2)
 		out.surface_set_material(out.get_surface_count() - 1, mt)
 	return out
