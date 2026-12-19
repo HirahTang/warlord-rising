@@ -951,34 +951,32 @@ func set_weapon(w: String) -> void:
 	var wn := weapon_node
 	match w:
 		"dao", "saber":
-			part(wn, cyl(0.02, 0.02, 0.2), wood, Vector3(0, 0, 0.02), Vector3(PI / 2, 0, 0))
-			part(wn, cyl(0.03, 0.03, 0.015, 10), gold, Vector3(0, 0, 0.13), Vector3(PI / 2, 0, 0))   # 环首
-			part(wn, box(Vector3(0.1, 0.03, 0.025)), dark, Vector3(0, 0, -0.09))
-			part(wn, box(Vector3(0.012, 0.055, 0.6)), steel, Vector3(0, 0, -0.4))
-			part(wn, box(Vector3(0.012, 0.045, 0.28)), steel, Vector3(0, 0.012, -0.82), Vector3(0.12, 0, 0))
+			# 环首刀：直身单刃、刀尖斜收，缠绳的柄，柄首一个环
+			part(wn, armor("dao_blade"), steel, Vector3.ZERO)
+			part(wn, armor("dao_grip"), wood, Vector3.ZERO)
+			part(wn, armor("dao_guard"), dark, Vector3.ZERO)
+			part(wn, armor("dao_ring"), gold, Vector3.ZERO)
 		"spear":
 			part(wn, cyl(0.02, 0.02, 2.7), wood, Vector3(0, 0, -0.75), Vector3(PI / 2, 0, 0))
-			part(wn, cyl(0.0, 0.045, 0.34), steel, Vector3(0, 0, -2.27), Vector3(-PI / 2, 0, 0))
-			part(wn, ball(0.055), red, Vector3(0, 0, -2.06), Vector3.ZERO, Vector3(1, 1, 1.5))        # 红缨
+			part(wn, armor("spear_head"), steel, Vector3.ZERO)      # 菱形截面的矛头带銎
+			part(wn, armor("tassel"), red, Vector3.ZERO)            # 红缨
 		"glaive":
 			part(wn, cyl(0.024, 0.024, 2.3), wood, Vector3(0, 0, -0.55), Vector3(PI / 2, 0, 0))
-			part(wn, box(Vector3(0.014, 0.2, 0.62)), steel, Vector3(0, 0.05, -1.98))
-			part(wn, box(Vector3(0.014, 0.13, 0.26)), steel, Vector3(0, 0.02, -2.38), Vector3(0.45, 0, 0))
+			part(wn, armor("glaive_blade"), steel, Vector3.ZERO)      # 宽刃、刀头上翘
 			part(wn, cyl(0.04, 0.04, 0.05, 8), gold, Vector3(0, 0, -1.67), Vector3(PI / 2, 0, 0))
 			part(wn, ball(0.05), red, Vector3(0, -0.06, -1.72))
 			part(wn, cyl(0.0, 0.03, 0.14), dark, Vector3(0, 0, 0.67), Vector3(PI / 2, 0, 0))
 		"ji":
 			part(wn, cyl(0.024, 0.024, 2.5), wood, Vector3(0, 0, -0.6), Vector3(PI / 2, 0, 0))
-			part(wn, cyl(0.0, 0.045, 0.42), steel, Vector3(0, 0, -2.05), Vector3(-PI / 2, 0, 0))
-			part(wn, box(Vector3(0.014, 0.05, 0.4)), steel, Vector3(0, 0.15, -1.75))                # 月牙刃
+			part(wn, armor("spear_head"), steel, Vector3(0, 0, 0.2))
+			part(wn, armor("ji_crescent"), steel, Vector3.ZERO)                # 月牙刃
 			part(wn, box(Vector3(0.014, 0.13, 0.04)), steel, Vector3(0, 0.08, -1.6))
 			part(wn, box(Vector3(0.014, 0.13, 0.04)), steel, Vector3(0, 0.08, -1.9))
 			part(wn, ball(0.05), red, Vector3(0, -0.05, -1.55))
 		"bow":
 			# 弓在左手：沿局部 Z 轴，前举时自然竖直
 			var on := off_node
-			part(on, box(Vector3(0.025, 0.03, 0.62)), wood, Vector3(0, -0.07, -0.3), Vector3(0.24, 0, 0))
-			part(on, box(Vector3(0.025, 0.03, 0.62)), wood, Vector3(0, -0.07, 0.3), Vector3(-0.24, 0, 0))
+			part(on, armor("bow"), wood, Vector3.ZERO)      # 两臂往弦那边弯，梢头略反曲
 			part(on, cyl(0.004, 0.004, 1.2, 4), mat(Color("#e8e2d0")), Vector3(0, -0.145, 0), Vector3(PI / 2, 0, 0))
 			var q := part(back_node, cyl(0.06, 0.05, 0.5), mat(Color("#4a3322")), Vector3(0.1, 0.05, 0.05), Vector3(0, 0, -0.45))
 			q.set_meta("quiver", true)
@@ -1003,10 +1001,10 @@ func set_weapon(w: String) -> void:
 				part(shield_node, cyl(0.33, 0.33, 0.04, 14), face, Vector3.ZERO, Vector3(0, 0, PI / 2), Vector3(1.4, 1, 0.82))
 				part(shield_node, cyl(0.34, 0.34, 0.02, 14), dark, Vector3(0.01, 0, 0), Vector3(0, 0, PI / 2), Vector3(1.4, 1, 0.82))
 				part(shield_node, ball(0.07), steel, Vector3(-0.03, 0, 0), Vector3.ZERO, Vector3(0.6, 1, 1))
-			_:
-				part(shield_node, cyl(0.33, 0.33, 0.04, 14), face, Vector3.ZERO, Vector3(0, 0, PI / 2))
-				part(shield_node, cyl(0.34, 0.34, 0.02, 14), dark, Vector3(0.01, 0, 0), Vector3(0, 0, PI / 2))
-				part(shield_node, ball(0.07), steel, Vector3(-0.03, 0, 0), Vector3.ZERO, Vector3(0.6, 1, 1))
+			_:           # 圆盾：盾面微鼓、漆一道环纹，包铁边，正中盾脐
+				part(shield_node, armor("shield_face"), face, Vector3.ZERO)
+				part(shield_node, armor("shield_rim"), dark, Vector3.ZERO)
+				part(shield_node, armor("shield_boss"), steel, Vector3.ZERO)
 	wclass = "bow" if w == "bow" else ("2h" if two_handed else "1h")
 	unarmed = w == "none"
 	cur = GUARD[wclass].duplicate()

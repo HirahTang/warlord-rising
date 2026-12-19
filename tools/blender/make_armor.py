@@ -327,7 +327,160 @@ def make_limb(name, y0, y1, r0, r1, rows, cols):
     b.build()
 
 
+# ───────────── 兵器与盾（挂在手上的框架里：刃尖朝 -Z，刀背朝 +Y；盾面朝 -X） ─────────────
+def blade(b, secs, thick, mid=0.5):
+    """单刃的刀身。secs: [(z, 刀背 y, 刀刃 y)]。刀背厚、往刃口收成一线；每侧一道平面、一道斜面。"""
+    h = thick * 0.5
+    for i in range(len(secs) - 1):
+        (z0, s0, e0), (z1, s1, e1) = secs[i], secs[i + 1]
+        m0, m1 = lerp(s0, e0, mid), lerp(s1, e1, mid)
+        up = Vector((0, 1.0 if s0 >= e0 else -1.0, 0))
+        b.quad([Vector((-h, s0, z0)), Vector((h, s0, z0)), Vector((h, s1, z1)), Vector((-h, s1, z1))], up, [0.75] * 4)      # 刀背
+        for sx in (-1.0, 1.0):
+            out = Vector((sx, 0, 0))
+            b.quad([Vector((sx * h, s0, z0)), Vector((sx * h, s1, z1)), Vector((sx * h, m1, z1)), Vector((sx * h, m0, z0))], out, [0.88] * 4)
+            b.quad([Vector((sx * h, m0, z0)), Vector((sx * h, m1, z1)), Vector((0, e1, z1)), Vector((0, e0, z0))], out - up * 0.4, [1.0] * 4)
+    z0, s0, e0 = secs[0]      # 根部封口
+    m0 = lerp(s0, e0, mid)
+    b.quad([Vector((-h, s0, z0)), Vector((h, s0, z0)), Vector((h, m0, z0)), Vector((-h, m0, z0))], Vector((0, 0, 1)), [0.5] * 4)
+    b.quad([Vector((-h, m0, z0)), Vector((h, m0, z0)), Vector((0, e0, z0)), Vector((0, e0, z0))], Vector((0, 0, 1)), [0.5] * 4)
+
+
+def diamond(b, secs):
+    """两面开刃的矛头。secs: [(z, 半宽 y, 半厚 x)]，截面是菱形。"""
+    for i in range(len(secs) - 1):
+        (z0, w0, t0), (z1, w1, t1) = secs[i], secs[i + 1]
+        for sx in (-1.0, 1.0):
+            for sy in (-1.0, 1.0):
+                b.quad([Vector((sx * t0, 0, z0)), Vector((sx * t1, 0, z1)), Vector((0, sy * w1, z1)), Vector((0, sy * w0, z0))],
+                       Vector((sx, sy * 0.4, 0)), [0.7, 0.7, 1.0, 1.0])
+
+
+def lathe_z(b, prof, segs, sx=1.0, sy=1.0, shade=None, cy=0.0):
+    """绕 Z 轴转出来的回转体。prof: [(z, r)]"""
+    for i in range(len(prof) - 1):
+        (z0, r0), (z1, r1) = prof[i], prof[i + 1]
+        for j in range(segs):
+            a0, a1 = j / segs * math.tau, (j + 1) / segs * math.tau
+            def p(a, r, z):
+                return Vector((sx * r * math.cos(a), cy + sy * r * math.sin(a), z))
+            am = (a0 + a1) * 0.5
+            out = Vector((math.cos(am), math.sin(am), (r0 - r1) / max(1e-6, abs(z1 - z0)) * (1 if z1 > z0 else -1) * 0.0))
+            if abs(z1 - z0) < 1e-6:      # 端面
+                out = Vector((0, 0, 1.0 if r1 < r0 else -1.0)) if i > 0 else Vector((0, 0, -1.0 if r1 > r0 else 1.0))
+            c0 = shade(i) if shade else 1.0
+            c1 = shade(i + 1) if shade else 1.0
+            b.quad([p(a0, r0, z0), p(a1, r0, z0), p(a1, r1, z1), p(a0, r1, z1)], out, [c0, c0, c1, c1])
+
+
+def make_weapons():
+    # 环首刀：直身单刃，刀尖斜收；缠绳的柄，柄首一个环
+    b = Builder("dao_blade")
+    blade(b, [(-0.10, 0.027, -0.027), (-0.50, 0.027, -0.028), (-0.80, 0.027, -0.027), (-0.90, 0.028, -0.012), (-0.955, 0.031, 0.024)], 0.013, 0.45)
+    b.build()
+    b = Builder("dao_grip")
+    prof = [(-0.085, 0.0)]
+    for k in range(6):
+        z = lerp(-0.085, 0.105, k / 5.0)
+        prof.append((z, 0.019 if k % 2 == 0 else 0.0165))
+    prof.append((0.105, 0.0))
+    lathe_z(b, prof, 6, sx=0.8, shade=lambda i: 1.0 if i % 2 else 0.65)
+    b.build()
+    b = Builder("dao_guard")
+    lathe_z(b, [(-0.103, 0.0), (-0.103, 0.045), (-0.086, 0.045), (-0.086, 0.0)], 8, sx=0.45)
+    b.build()
+    b = Builder("dao_ring")      # 环首：立在柄后的一个环
+    R, r = 0.034, 0.0075
+    for i in range(10):
+        for j in range(5):
+            def tp(i, j):
+                a, c = i / 10 * math.tau, j / 5 * math.tau
+                rr = R + r * math.cos(c)
+                return Vector((r * math.sin(c), rr * math.sin(a), 0.105 + R + rr * -math.cos(a) * -1.0 - 0.0)), Vector((math.sin(c), math.cos(c) * math.sin(a), math.cos(c) * math.cos(a)))
+            p0, n0 = tp(i, j)
+            p1, _ = tp(i + 1, j)
+            p2, n2 = tp(i + 1, j + 1)
+            p3, _ = tp(i, j + 1)
+            b.quad([p0, p1, p2, p3], n0 + n2, [1.0] * 4)
+    b.build()
+
+    # 矛：菱形截面的矛头带銎，銎下一圈缨
+    b = Builder("spear_head")
+    diamond(b, [(-2.14, 0.016, 0.016), (-2.20, 0.040, 0.011), (-2.30, 0.034, 0.009), (-2.47, 0.0, 0.0)])
+    lathe_z(b, [(-2.04, 0.024), (-2.15, 0.017)], 6, shade=lambda i: 0.75)
+    b.build()
+    b = Builder("tassel")
+    lathe_z(b, [(-2.085, 0.020), (-2.05, 0.040), (-1.98, 0.046), (-1.92, 0.030), (-1.92, 0.0)], 8, shade=lambda i: [0.6, 0.85, 1.0, 0.8, 0.5][i])
+    b.build()
+
+    # 大刀：宽刃、刀头上翘
+    b = Builder("glaive_blade")
+    blade(b, [(-1.69, 0.045, -0.02), (-1.78, 0.085, -0.055), (-1.98, 0.105, -0.062), (-2.18, 0.130, -0.040), (-2.34, 0.165, 0.030), (-2.47, 0.205, 0.185)], 0.017, 0.5)
+    b.build()
+
+    # 戟：矛头旁出一弯月牙刃
+    b = Builder("ji_crescent")
+    blade(b, [(-1.50, 0.215, 0.228), (-1.56, 0.150, 0.190), (-1.66, 0.118, 0.168), (-1.75, 0.108, 0.160), (-1.84, 0.118, 0.168), (-1.94, 0.150, 0.190), (-2.00, 0.215, 0.228)], 0.014, 0.5)
+    b.build()
+
+    # 弓：握把居中，两臂往弦那边弯、梢头略反曲
+    b = Builder("bow")
+    N = 8
+    def path(t):      # t = -1..1
+        a = abs(t)
+        y = -0.150 * a ** 1.5 + 0.022 * max(0.0, a - 0.8) / 0.2
+        return Vector((0.0, y, 0.60 * t))
+    for i in range(-N, N):
+        t0, t1 = i / N, (i + 1) / N
+        p0, p1 = path(t0), path(t1)
+        d = (p1 - p0).normalized()
+        n = Vector((0.0, d.z, -d.y))      # 面朝握把外侧
+        for (ta, pa) in ((t0, p0),):
+            pass
+        def sec(t, p):
+            w = lerp(0.016, 0.007, abs(t))
+            h = lerp(0.013, 0.006, abs(t))
+            return [p + Vector((-w, 0, 0)) + n * h, p + Vector((w, 0, 0)) + n * h, p + Vector((w, 0, 0)) - n * h, p + Vector((-w, 0, 0)) - n * h]
+        a, c = sec(t0, p0), sec(t1, p1)
+        outs = [n, Vector((1, 0, 0)), -n, Vector((-1, 0, 0))]
+        for k in range(4):
+            k2 = (k + 1) % 4
+            b.quad([a[k], a[k2], c[k2], c[k]], outs[k], [1.0 if k == 0 else 0.7] * 4)
+    b.build()
+
+    # 圆盾：盾面微微鼓起，包一圈铁边，正中一个盾脐
+    def lathe_x(b, prof, segs, shade):      # prof: [(r, x)]，朝外是 -X
+        for i in range(len(prof) - 1):
+            (r0, x0), (r1, x1) = prof[i], prof[i + 1]
+            for j in range(segs):
+                a0, a1 = j / segs * math.tau, (j + 1) / segs * math.tau
+                def p(a, r, x):
+                    return Vector((x, r * math.cos(a), r * math.sin(a)))
+                am = (a0 + a1) * 0.5
+                out = Vector((-1.0, math.cos(am) * 0.3, math.sin(am) * 0.3))
+                if isinstance(shade(i), tuple):
+                    out = Vector(shade(i)[1:]) if len(shade(i)) == 4 else out
+                c0 = shade(i)[0] if isinstance(shade(i), tuple) else shade(i)
+                c1 = shade(i + 1)[0] if isinstance(shade(i + 1), tuple) else shade(i + 1)
+                b.quad([p(a0, r0, x0), p(a1, r0, x0), p(a1, r1, x1), p(a0, r1, x1)], out, [c0, c0, c1, c1])
+    b = Builder("shield_face")
+    cols = [1.0, 1.0, 0.55, 0.55, 1.0, 1.0, 0.8]
+    lathe_x(b, [(0.0, -0.050), (0.10, -0.046), (0.19, -0.036), (0.215, -0.032), (0.24, -0.027), (0.315, -0.006)], 16, lambda i: cols[min(i, 6)])
+    b.build()
+    b = Builder("shield_rim")
+    lathe_x(b, [(0.305, -0.014), (0.325, -0.016), (0.342, -0.006), (0.342, 0.014)], 16, lambda i: [0.8, 1.0, 0.85, 0.6][min(i, 3)])
+    back = [(0.342, 0.014), (0.0, 0.014)]
+    for j in range(16):      # 背面
+        a0, a1 = j / 16 * math.tau, (j + 1) / 16 * math.tau
+        b.quad([Vector((0.014, 0.342 * math.cos(a0), 0.342 * math.sin(a0))), Vector((0.014, 0.342 * math.cos(a1), 0.342 * math.sin(a1))), Vector((0.014, 0, 0)), Vector((0.014, 0, 0))], Vector((1, 0, 0)), [0.5] * 4)
+    b.build()
+    b = Builder("shield_boss")
+    lathe_x(b, [(0.0, -0.105), (0.035, -0.098), (0.062, -0.078), (0.074, -0.054), (0.105, -0.049), (0.105, -0.040)], 10, lambda i: [1.0, 1.0, 0.9, 0.75, 0.8, 0.6][min(i, 5)])
+    b.build()
+
+
 bpy.ops.wm.read_factory_settings(use_empty=True)
+make_weapons()
 make_helm_g()
 make_limb("bracer", 0.05, 0.225, 0.049, 0.037, 2, 8)
 make_limb("greave", 0.03, 0.385, 0.064, 0.047, 3, 8)
