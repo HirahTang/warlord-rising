@@ -474,6 +474,39 @@ def make_weapons():
         a0, a1 = j / 16 * math.tau, (j + 1) / 16 * math.tau
         b.quad([Vector((0.014, 0.342 * math.cos(a0), 0.342 * math.sin(a0))), Vector((0.014, 0.342 * math.cos(a1), 0.342 * math.sin(a1))), Vector((0.014, 0, 0)), Vector((0.014, 0, 0))], Vector((1, 0, 0)), [0.5] * 4)
     b.build()
+    # 方盾：竖长、横向拱起来包住身子，四边包铁
+    def curved(u, v, w, hgt, bulge, d=0.0):      # u -1..1 横向（Z），v -1..1 竖向（Y）
+        a = u * 0.62
+        return Vector((-bulge * math.cos(a) + bulge * math.cos(0.62) - d, v * hgt, w * math.sin(a) / math.sin(0.62))), Vector((-math.cos(a), 0.0, math.sin(a)))
+    b = Builder("shield_rect")
+    b.sheet(lambda u, v: curved(u, v, 0.25, 0.42, 0.20), 6, 4, u0=-1, u1=1, v0=-1, v1=1, shade=lambda v: 1.0 if abs(v) < 0.55 else 0.6)
+    b.sheet(lambda u, v: (curved(u, v, 0.25, 0.42, 0.20, -0.012)[0], Vector((1, 0, 0))), 6, 1, u0=-1, u1=1, v0=-1, v1=1, shade=lambda v: 0.45)      # 背面
+    b.build()
+    b = Builder("shield_rect_rim")
+    for v0, v1 in ((-1.04, -0.94), (0.94, 1.04)):
+        b.sheet(lambda u, v: curved(u, v, 0.265, 0.42, 0.212, 0.008), 6, 1, u0=-1, u1=1, v0=v0, v1=v1)
+    for u0, u1 in ((-1.0, -0.9), (0.9, 1.0)):
+        b.sheet(lambda u, v: curved(u, v, 0.265, 0.42, 0.212, 0.008), 1, 4, u0=u0, u1=u1, v0=-1.04, v1=1.04)
+    b.build()
+
+    # 长木盾：几块竖板拼成，中间起一道脊，上下各一道横档
+    b = Builder("shield_long")
+    def plank(u, v):
+        x = -0.035 * (1.0 - abs(u)) - 0.004
+        return Vector((x, v * 0.40, u * 0.17)), Vector((-1.0, 0.0, 0.2 * (1 if u > 0 else -1)))
+    for k in range(4):
+        u0, u1 = -1 + k * 0.5, -1 + (k + 1) * 0.5
+        b.sheet(plank, 1, 3, u0=u0 + 0.02, u1=u1 - 0.02, v0=-1, v1=1, shade=lambda v: 0.85 + 0.15 * math.cos(v * 3.0))
+    b.sheet(lambda u, v: (Vector((0.012, v * 0.40, u * 0.17)), Vector((1, 0, 0))), 1, 1, u0=-1, u1=1, v0=-1, v1=1, shade=lambda v: 0.45)
+    b.build()
+    b = Builder("shield_long_bars")
+    for y0 in (-0.27, 0.10):
+        def bar(u, v, y0=y0):
+            p, n = plank(u, 0.0)
+            return Vector((p.x - 0.008, y0 + v * 0.14, p.z)), n
+        b.sheet(bar, 4, 1, u0=-1, u1=1, v0=0, v1=1)
+    b.build()
+
     b = Builder("shield_boss")
     lathe_x(b, [(0.0, -0.105), (0.035, -0.098), (0.062, -0.078), (0.074, -0.054), (0.105, -0.049), (0.105, -0.040)], 10, lambda i: [1.0, 1.0, 0.9, 0.75, 0.8, 0.6][min(i, 5)])
     b.build()

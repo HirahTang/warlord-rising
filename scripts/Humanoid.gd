@@ -550,7 +550,8 @@ func build(p_color: Color, p_kind: String, p_weapon: String, gname := "", p_moun
 	if civ:
 		pass
 	elif kind == "bandit":
-		part(chest, box(Vector3(0.09, 0.6, 0.02)), leather, Vector3(0, 0.28, -0.136), Vector3(0, 0, 0.62))                 # 斜挎皮带
+		part(chest, armor("cuirass"), mat(Color("#6a4a30").lerp(color, 0.12)), Vector3.ZERO)      # 抢来的旧皮甲
+		part(chest, box(Vector3(0.09, 0.6, 0.02)), leather, Vector3(0, 0.28, -0.215), Vector3(0, 0, 0.62))                 # 斜挎皮带
 	else:
 		var scale_m := mat(Color(str(look.metal)).lightened(0.25), 0.6)
 		var shell := Vector3(0.25, 0.28, 0.205)      # 裹住上身的弧形甲壳
@@ -991,21 +992,21 @@ func set_weapon(w: String) -> void:
 		var face := mat(color.darkened(0.25))
 		match shield_kind:
 			"rect":      # 罗马方盾
-				part(shield_node, box(Vector3(0.04, 0.86, 0.52)), face, Vector3.ZERO)
-				part(shield_node, box(Vector3(0.02, 0.9, 0.56)), gold, Vector3(0.012, 0, 0))
-				part(shield_node, ball(0.075), steel, Vector3(-0.03, 0, 0), Vector3.ZERO, Vector3(0.6, 1, 1))
+				part(shield_node, armor("shield_rect"), face, Vector3.ZERO)      # 横向拱起、四边包铜
+				part(shield_node, armor("shield_rect_rim"), gold, Vector3.ZERO)
+				part(shield_node, armor("shield_boss"), steel, Vector3(0.012, 0, 0), Vector3.ZERO, Vector3(0.8, 0.9, 0.9))
 			"long":      # 长木盾
-				part(shield_node, box(Vector3(0.04, 0.8, 0.34)), wood, Vector3.ZERO)
-				part(shield_node, box(Vector3(0.045, 0.14, 0.345)), face, Vector3(0, 0.12, 0))
-				part(shield_node, box(Vector3(0.045, 0.14, 0.345)), face, Vector3(0, -0.2, 0))
+				part(shield_node, armor("shield_long"), wood, Vector3.ZERO)      # 竖板拼成、中间起脊，两道漆成本色的横档
+				part(shield_node, armor("shield_long_bars"), face, Vector3.ZERO)
 			"big":       # 希腊大圆盾
-				part(shield_node, cyl(0.43, 0.43, 0.04, 16), mat(Color("#b08a4a"), 0.7), Vector3(0.008, 0, 0), Vector3(0, 0, PI / 2))
-				part(shield_node, cyl(0.36, 0.36, 0.045, 16), face, Vector3.ZERO, Vector3(0, 0, PI / 2))
-				part(shield_node, ball(0.11), mat(Color("#b08a4a"), 0.7), Vector3(-0.02, 0, 0), Vector3.ZERO, Vector3(0.4, 1, 1))
+				var bz := mat(Color("#b08a4a"), 0.7)
+				part(shield_node, armor("shield_face"), face, Vector3.ZERO, Vector3.ZERO, Vector3(1.5, 1.26, 1.26))
+				part(shield_node, armor("shield_rim"), bz, Vector3.ZERO, Vector3.ZERO, Vector3(1.5, 1.26, 1.26))
+				part(shield_node, armor("shield_boss"), bz, Vector3(0.02, 0, 0), Vector3.ZERO, Vector3(1.0, 1.3, 1.3))
 			"oval":      # 椭圆长盾
-				part(shield_node, cyl(0.33, 0.33, 0.04, 14), face, Vector3.ZERO, Vector3(0, 0, PI / 2), Vector3(1.4, 1, 0.82))
-				part(shield_node, cyl(0.34, 0.34, 0.02, 14), dark, Vector3(0.01, 0, 0), Vector3(0, 0, PI / 2), Vector3(1.4, 1, 0.82))
-				part(shield_node, ball(0.07), steel, Vector3(-0.03, 0, 0), Vector3.ZERO, Vector3(0.6, 1, 1))
+				part(shield_node, armor("shield_face"), face, Vector3.ZERO, Vector3.ZERO, Vector3(1, 1.4, 0.82))
+				part(shield_node, armor("shield_rim"), dark, Vector3.ZERO, Vector3.ZERO, Vector3(1, 1.4, 0.82))
+				part(shield_node, armor("shield_boss"), steel, Vector3.ZERO)
 			_:           # 圆盾：盾面微鼓、漆一道环纹，包铁边，正中盾脐
 				part(shield_node, armor("shield_face"), face, Vector3.ZERO)
 				part(shield_node, armor("shield_rim"), dark, Vector3.ZERO)

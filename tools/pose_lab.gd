@@ -1,6 +1,7 @@
 extends SceneTree
 # 摆姿势看效果（开发用）： godot --path . -s tools/pose_lab.gd -- <兵器> <招式,招式…> [进度,进度…] [镜头角度]
 # 例： godot --path . -s tools/pose_lab.gd -- dao slash_r,chop 0.2,0.5,0.8
+# 环境变量：LOOK=文化:年代（如 rome:sanguo）　KIND=soldier/general/player/bandit　POSE_CAM=镜头位置与朝向
 var t := 0.0
 var stage := 0
 var rows: Array = []
@@ -39,7 +40,7 @@ func _process(d: float) -> bool:
 				var m = H.new()
 				root.add_child(m)
 				var kinds := ["soldier", "general", "player", "bandit"]
-				m.build(Color("#3f6fb8") if mi % 2 == 0 else Color("#b83f3f"), kinds[mi % 4] if args.size() > 4 else "soldier", wpn, "关羽" if args.size() > 4 else "", args.size() > 5, Color("#6b4a2b"), "han:sanguo")
+				m.build(Color("#3f6fb8") if mi % 2 == 0 else Color("#b83f3f"), OS.get_environment("KIND") if OS.has_environment("KIND") else (kinds[mi % 4] if args.size() > 4 else "soldier"), wpn, "关羽" if args.size() > 4 else "", args.size() > 5, Color("#6b4a2b"), OS.get_environment("LOOK") if OS.has_environment("LOOK") else "han:sanguo")
 				m.position = Vector3(fi * 1.7, 0, -mi * 2.2)
 				rows.append([m, moves[mi], float(fr[fi])])
 				n += 1
