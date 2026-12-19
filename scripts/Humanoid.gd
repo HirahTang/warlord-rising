@@ -29,6 +29,13 @@ const BLOCK := {
 	"2h": [Vector3(0.3, 0.12, 0.3), Vector3(-0.9, 0.42, 0.12), 0.0, 0.0],
 	"bow": [Vector3(0.22, 0.1, 0.3), Vector3(-0.8, 0.5, 0.2), 0.0, 0.0],
 }
+# 看准了来路的招架：1 当头劈来横架头顶 / 2 从我左边扫来竖挡在左 / 3 从右边来挡在右 / 4 刺来、撩来往旁拨开
+const PARRY := {
+	"1h": [[], [Vector3(0.26, 0.36, 0.3), Vector3(-0.97, 0.18, 0.12), 0.0, -0.06], [Vector3(0.0, 0.1, 0.38), Vector3(-0.22, 0.95, 0.2), 0.3, 0.0],
+		[Vector3(0.38, 0.08, 0.3), Vector3(0.18, 0.96, 0.18), -0.3, 0.0], [Vector3(0.18, -0.06, 0.4), Vector3(-0.78, -0.4, 0.48), 0.28, 0.06]],
+	"2h": [[], [Vector3(0.34, 0.3, 0.22), Vector3(-0.96, 0.16, 0.2), 0.0, -0.06], [Vector3(0.14, -0.02, 0.3), Vector3(-0.38, 0.88, 0.26), 0.3, 0.0],
+		[Vector3(0.38, -0.06, 0.24), Vector3(0.1, 0.94, 0.3), -0.3, 0.0], [Vector3(0.24, -0.1, 0.1), Vector3(-0.7, -0.25, 0.67), 0.25, 0.06]],
+}
 # 每招三个关键姿势：[蓄势, 着力, 收势]
 const ANIMS := {
 	"1h": {
@@ -81,6 +88,7 @@ var flinch := 0.0
 var hit_side := 0.0        # 这一下从哪边来：+1 右 / -1 左（身子往另一边拧）
 var hit_front := 1.0       # +1 迎面挨的（后仰），-1 背后挨的（前扑）
 var react_t := 0.0         # 正在放受击的动捕（胸口 / 头上挨了一记重的）
+var block_kind := 0         # 这一挡架的是哪路来招（见 PARRY；0 = 寻常架势）
 var recoil := 0.0          # 兵器被挡住弹回来
 var death_hold := 0.0      # 被近身击杀：先中招僵一下，再倒
 var flash_v := 0.0
@@ -1136,7 +1144,7 @@ func animate(delta: float, speed: float, anim: String, frac: float, hit_frac: fl
 	else:
 		var tgt: Array = guard
 		if blocking and not has_shield:
-			tgt = BLOCK[wclass]
+			tgt = PARRY[wclass][block_kind] if (block_kind > 0 and PARRY.has(wclass)) else BLOCK[wclass]
 		elif recoil > 0.35 and table.has("slash_r"):      # 兵器被挡住弹回：手被震得扬起来，过一下才收回架势
 			tgt = table["slash_r"][0]
 		cur = _key_mix(cur, tgt, minf(1.0, delta * 14.0))

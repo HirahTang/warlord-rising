@@ -54,6 +54,9 @@ var dead := false
 var blocking := false
 var block_t := 0.0
 var block_cd := 0.0
+var prev_pos := Vector3.ZERO      # 上一步物理帧时站在哪（只给你自己的人物记，画面帧之间补位用）
+var guard_at := -1.0      # 看准了对手这一招：再过这么久举挡，正好架在落点上
+var hitstop := 0.0        # 这一下结果了对手：兵器在他身上顿一顿再收
 var cur_move := ""
 var move: Dictionary = {}
 var windup := 0.3
@@ -463,6 +466,8 @@ func aim_dir() -> Vector3:
 
 
 func _physics_process(delta: float) -> void:
+	if is_player:
+		prev_pos = position
 	if dead:
 		death_t += delta
 		var k := minf(1.0, death_t / 0.45)
@@ -524,6 +529,11 @@ func _physics_process(delta: float) -> void:
 	else:
 		desired = _ai(delta)
 	stagger_t -= delta
+	if guard_at >= 0.0:
+		guard_at -= delta
+		if guard_at < 0.0 and attack_t < 0.0 and stagger_t <= 0.0 and not dead:
+			block_t = 0.55
+			block_age = 0.5
 	block_age = block_age + delta if blocking else 0.0
 	if attack_t >= 0.0:
 		if is_player and holding and not hit_done and attack_t + delta >= windup * 0.94:
@@ -531,6 +541,8 @@ func _physics_process(delta: float) -> void:
 			hold_t += delta
 			if hold_t > 1.8:
 				holding = false
+		elif hitstop > 0.0:
+			hitstop -= delta
 		else:
 			attack_t += delta
 		if not hit_done and attack_t >= windup:
@@ -863,6 +875,7 @@ func _ai(delta: float) -> Vector3:
 	if td < 4.5 and block_cd <= 0.0 and attack_t < 0.0 and stagger_t <= 0.0 \
 			and target.attack_t >= 0.0 and not target.hit_done:
 		block_cd = 1.6
+		model.block_kind = int({"chop": 1, "slash_r": 2, "sweep": 2, "slash_l": 3, "upper": 4, "thrust": 4, "dash": 4}.get(str(target.cur_move), 0))
 		var bp := block_p if weapon == "dao" else block_p * 0.45      # 有盾的挡得勤，拿兵器招架的少些
 		if is_general:
 			bp = 0.3 + war * 0.004
@@ -878,7 +891,7 @@ func _ai(delta: float) -> Vector3:
 
 # 跟着阵线走：阵线往前推多快就走多快，再补上自己离位置差的那一截
 func _form_move() -> Vector3:
-	var adv := Vector3(0, 0, -1.0 if team == 0 else 1.0)
+	var adv: Vector3 = battle.form_dir(team)
 	var d: Vector3 = battle.slot_pos(self) - position
 	d.y = 0
 	var v := d * 1.6
@@ -899,6 +912,7 @@ func place(pos: Vector3, z: int) -> void:
 	position = pos
 	base_y = pos.y
 	zone = z
+	reset_physics_interpolation()      # 是挪过去的，不是走过去的：别补出一段滑行
 
 
 func start_link(a: Vector3, bb: Vector3, dur: float, z_after: int) -> void:
@@ -1136,6 +1150,27 @@ func start_attack(move_name: String) -> void:
 	if is_player and not Game.autopilot:
 		rotation.y = atan2(sin(battle.yaw), cos(battle.yaw))
 		face_yaw = rotation.y
+	elif not is_player and not move.has("shot") and target != null and is_instance_valid(target):
+		target.incoming(self, move_name, windup)
+
+
+# 对手冲着我起手了：转过来对着他；看准了的，掐着他落刀的那一下把兵器架到来路上（劈来横架、左右来竖挡、刺来拨开）
+func incoming(from, mv: String, t_hit: float) -> void:
+	if dead or is_player or fleeing or mounted or is_ranged() or stagger_t > 0.0 or attack_t >= 0.0 or link_t >= 0.0:
+		return
+	if position.distance_squared_to(from.position) > 20.25 or (battle.siege and from.zone != zone):
+		return
+	target = from
+	think = maxf(think, t_hit + 0.3)
+	model.block_kind = int({"chop": 1, "slash_r": 2, "sweep": 2, "slash_l": 3, "upper": 4, "thrust": 4, "dash": 4}.get(mv, 0))
+	if block_cd > 0.0:
+		return
+	block_cd = 1.6
+	var bp := block_p if weapon == "dao" else block_p * 0.45
+	if is_general:
+		bp = 0.3 + war * 0.004
+	if randf() < bp:
+		guard_at = maxf(0.0, t_hit - 0.2)
 
 
 func dodge() -> void:
@@ -1320,9 +1355,29 @@ func take_damage(amount: float, from, from_pos: Vector3, brk := false, kbf := 4.
 		Sfx.play_at("die", position, -2.0)
 		if melee and not mounted and not is_player and to.length() > 0.01:      # 被近身击杀：转过来对着那一刀，中招僵一下再倒
 			face(to)
-			rotation.y = face_yaw
 			kb *= 0.3
 			model.death_hold = 0.3
+			# 怎么挨的就怎么倒：被刺中的先僵在枪尖上，被横斩的身子让那一刀带得拧过去，被当头劈中的立时就倒
+			var how := str(from.cur_move)
+			if how == "thrust" or how == "dash":
+				model.death_hold = 0.45
+				if not from.is_player:
+					from.hitstop = 0.3
+			elif how == "slash_r" or how == "sweep":
+				face_yaw += 0.9
+				model.death_hold = 0.16
+				if not from.is_player:
+					from.hitstop = 0.1
+			elif how == "slash_l":
+				face_yaw -= 0.9
+				model.death_hold = 0.16
+				if not from.is_player:
+					from.hitstop = 0.1
+			elif how == "chop":
+				model.death_hold = 0.1
+				if not from.is_player:
+					from.hitstop = 0.14
+			rotation.y = face_yaw
 		model.die()
 		if not is_player:      # 倒下的人只留身体的影子
 			shadow_lv = 1

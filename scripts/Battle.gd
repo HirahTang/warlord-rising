@@ -5,7 +5,7 @@ extends Node3D
 const FighterScript = preload("res://scripts/Fighter.gd")
 const HumanoidScript = preload("res://scripts/Humanoid.gd")
 const CrowdScript = preload("res://scripts/Crowd.gd")
-const FIELD_TOTAL := 480      # 场上两军合计至多这么多人；各方上场多少，按投入的总兵力分
+static var FIELD_TOTAL := 640      # 场上两军合计至多这么多人；各方上场多少，按投入的总兵力分
 const PALACE_CAP := 40        # 殿内每一方一次至多上这么多人
 const FIELD_MIN := 100         # 兵再少的一方，场上也至少站这么多（人不够就全上）
 
@@ -72,6 +72,9 @@ const MARCH := 3.0              # 列阵行进的步速
 var form_on := [false, false]   # 这一方还列着阵
 var form_go := [false, false]   # 阵线眼下在往前推
 var form_z := [0.0, 0.0]        # 阵头在哪条线上
+var form_x := [0.0, 0.0]        # 阵头中点横向挪到了哪（转向后斜着推进）
+var form_yaw := [0.0, 0.0]      # 整阵转过的角度：阵面始终朝着敌军大队
+var form_aim := [0.0, 0.0]
 var form_sq := [1.0, 1.0]       # 阵的进深：接敌后后排往前压紧
 var form_t := 0.0
 var form_hit := [false, false]  # 已经有人散阵冲上去了
@@ -483,6 +486,7 @@ func _fx_tick(delta: float) -> void:
 	if dust_t > 0.0:
 		return
 	dust_t = 0.07
+	_fx_tread()
 	for k in 3:
 		var us: Array = units[k % 2]
 		if us.is_empty():
@@ -503,6 +507,63 @@ func _fx_tick(delta: float) -> void:
 		p.scale_amount_max = 1.3 * big
 		p.color = dust_col
 		p.restart()
+
+
+# 人马踩过的地方留下深色的蹄迹脚印：一处处叠起来，大队走过就是一条踩烂的路（雪地上是压实的青灰色）
+const TREAD_N := 12000
+var tread_mm: MultiMesh = null
+var tread_i := 0
+var tread_col := Color.BLACK
+func _fx_tread() -> void:
+	if tread_mm == null:
+		var q := QuadMesh.new()
+		q.size = Vector2(1, 1)
+		q.orientation = PlaneMesh.FACE_Y
+		var m := StandardMaterial3D.new()
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.albedo_texture = _soft()
+		m.vertex_color_use_as_albedo = true
+		m.vertex_color_is_srgb = true
+		m.roughness = 1.0
+		m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+		m.render_priority = -1
+		q.material = m
+		tread_mm = MultiMesh.new()
+		tread_mm.transform_format = MultiMesh.TRANSFORM_3D
+		tread_mm.use_colors = true
+		tread_mm.mesh = q
+		tread_mm.instance_count = TREAD_N
+		tread_mm.visible_instance_count = 0
+		tread_mm.custom_aabb = AABB(Vector3(-260, -20, -260), Vector3(520, 60, 520))
+		var mi := MultiMeshInstance3D.new()
+		mi.multimesh = tread_mm
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		world.add_child(mi)
+		tread_col = Color(0.62, 0.68, 0.78, 0.3) if bool(bio.snow) else Color(str(bio.g0)).lerp(Color("#4a3a26"), 0.6).darkened(0.35)
+		if not bool(bio.snow):
+			tread_col.a = 0.42
+	for k in 8:
+		var us: Array = units[k % 2]
+		if us.is_empty():
+			continue
+		var u = us[randi() % us.size()]
+		if not is_instance_valid(u) or u.dead or u.zone != 0 or u.link_t >= 0.0:
+			continue
+		if Vector2(u.velocity.x, u.velocity.z).length_squared() < 1.0:
+			continue
+		var x: float = u.position.x + randf_range(-0.25, 0.25)
+		var z: float = u.position.z + randf_range(-0.25, 0.25)
+		var y := ground_y(x, z)
+		if absf(u.position.y - y) > 0.6:      # 人不在地面上（桥上、台上）
+			continue
+		var gf: Array = ground_face(x, z)
+		var nrm: Vector3 = gf[1]
+		var bx := nrm.cross(Vector3(sin(u.rotation.y), 0, cos(u.rotation.y))).normalized()
+		var r := randf_range(1.9, 2.6) if u.mounted else randf_range(1.3, 1.9)
+		tread_mm.set_instance_transform(tread_i % TREAD_N, Transform3D(Basis(bx * r * randf_range(0.7, 1.0), nrm, bx.cross(nrm) * r * 1.3), gf[0] + nrm * 0.03))
+		tread_mm.set_instance_color(tread_i % TREAD_N, tread_col)
+		tread_i += 1
+	tread_mm.visible_instance_count = mini(tread_i, TREAD_N)
 
 
 # 见血：一团血雾
@@ -847,6 +908,7 @@ func _make_terrain(rng: RandomNumberGenerator, gm: StandardMaterial3D) -> void:
 	var step := 4.0 if open_field else 3.0
 	var x0 := -184.0 if open_field else -123.0
 	var z0 := -184.0 if open_field else -63.0
+	terr_grid = [step, x0, z0]
 	for iz in (92 if open_field else 62):
 		for ix in (92 if open_field else 82):
 			var xa := x0 + ix * step
@@ -866,6 +928,23 @@ func _make_terrain(rng: RandomNumberGenerator, gm: StandardMaterial3D) -> void:
 	mi.material_override = m2
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	world.add_child(mi)
+
+
+# 地面网格在某处的那个三角面：[面上一点, 法线]。贴地的东西照这个摆，才不会埋进土里或悬着
+var terr_grid: Array = []
+func ground_face(x: float, z: float) -> Array:
+	if terr_grid.is_empty():
+		return [Vector3(x, ground_y(x, z), z), Vector3.UP]
+	var st: float = terr_grid[0]
+	var xa: float = floorf((x - float(terr_grid[1])) / st) * st + float(terr_grid[1])
+	var za: float = floorf((z - float(terr_grid[2])) / st) * st + float(terr_grid[2])
+	var a := Vector3(xa + st, ground_y(xa + st, za), za)
+	var b := Vector3(xa, ground_y(xa, za + st), za + st)
+	var c := Vector3(xa, ground_y(xa, za), za) if (x - xa) + (z - za) <= st else Vector3(xa + st, ground_y(xa + st, za + st), za + st)
+	var n := (b - a).cross(c - a).normalized()
+	if n.y < 0.0:
+		n = -n
+	return [Vector3(x, a.y - (n.x * (x - a.x) + n.z * (z - a.z)) / n.y, z), n]
 
 
 # 某处的地面高度（宫殿、城内、城墙根都是平的）
@@ -946,10 +1025,28 @@ func _build_sea() -> void:
 		_mesh(HumanoidScript.cyl(0.0, h * 2.4, h), mcol.lerp(Color("#8a9aa0"), 0.3), Vector3(cos(a2) * r2, h / 2.0 - 2.4, sin(a2) * r2)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
+var flag_shader: Shader = null
+var me_back := Vector3.ZERO      # 你的人物这一帧比物理位置靠后多少（两步之间的补位）
 func _banner(pos: Vector3, col: Color) -> void:
 	pos.y += ground_y(pos.x, pos.z)
 	_mesh(HumanoidScript.cyl(0.05, 0.05, 7.0), Color("#3a2a1a"), pos + Vector3(0, 3.5, 0))
-	_mesh(HumanoidScript.box(Vector3(1.3, 2.6, 0.05)), col, pos + Vector3(0.7, 5.6, 0))
+	# 旗面是一块细分的布，靠杆的一边不动，越往外飘得越开
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(1.3, 2.6)
+	pm.orientation = PlaneMesh.FACE_Z
+	pm.subdivide_width = 8
+	pm.subdivide_depth = 4
+	var fl := _mesh(pm, col, pos + Vector3(0.7, 5.6, 0))
+	if flag_shader == null:
+		flag_shader = Shader.new()
+		flag_shader.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform vec4 col : source_color;\nuniform float ph = 0.0;\nvarying float fold;\n" \
+			+ "void vertex() {\n\tfloat k = UV.x;\n\tfloat w = sin(TIME * 3.2 + ph - UV.x * 5.5 + UV.y * 1.6);\n\tVERTEX.z += w * 0.2 * k;\n\tVERTEX.x -= k * k * 0.1 * (1.0 + w * 0.4);\n\tVERTEX.y -= k * 0.08 * (1.0 + sin(TIME * 2.1 + ph));\n\tfold = w * k;\n}\n" \
+			+ "void fragment() {\n\tALBEDO = col.rgb * (0.88 + 0.14 * fold);\n\tROUGHNESS = 0.9;\n}\n"
+	var sm := ShaderMaterial.new()
+	sm.shader = flag_shader
+	sm.set_shader_parameter("col", col)
+	sm.set_shader_parameter("ph", pos.x * 0.7 + pos.z * 0.3)
+	fl.material_override = sm
 
 
 # 帅旗：高杆大旗，旗面是该势力的名号或徽记
@@ -2003,7 +2100,9 @@ func _spawn_all() -> void:
 	crowded = n[0] + n[1] > 130
 	sim_lod = n[0] + n[1] > 300
 	Engine.max_physics_steps_per_frame = 2      # 卡的时候宁可慢一点，不要越补越卡
-	Engine.physics_ticks_per_second = 40 if crowded else 60
+	# 人越多，每秒算的步数越少；过了五百人只算三十步（你自己的人物在两步之间补位，见 _process）
+	var huge: bool = n[0] + n[1] > 520
+	Engine.physics_ticks_per_second = (30 if huge else 40) if crowded else 60
 	get_viewport().mesh_lod_threshold = 4.0 if crowded else 1.0
 	if crowded:      # 影子图少分两层：每个人少画一两遍
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
@@ -2669,7 +2768,15 @@ func crowd_block(f, v: Vector3, delta: float) -> Vector3:
 # ───────────── 列阵 ─────────────
 func slot_pos(f) -> Vector3:
 	var t: int = f.team
-	return Vector3(f.slot.x, 0.0, form_z[t] + (1.0 if t == 0 else -1.0) * f.slot.z * form_sq[t])
+	var loc := Vector3(f.slot.x, 0.0, (1.0 if t == 0 else -1.0) * f.slot.z * form_sq[t])
+	if form_yaw[t] != 0.0:
+		loc = loc.rotated(Vector3.UP, form_yaw[t])
+	return Vector3(form_x[t] + loc.x, 0.0, form_z[t] + loc.z)
+
+
+# 这一方的阵眼下朝哪边推进
+func form_dir(t: int) -> Vector3:
+	return Vector3(0, 0, -1.0 if t == 0 else 1.0).rotated(Vector3.UP, form_yaw[t])
 
 
 # 阵线往前推：前头离敌人还远就走，贴上了就停住、后排压紧；敌人没剩几个或是久不接战，就散阵各自为战
@@ -2682,19 +2789,31 @@ func _form_tick(delta: float) -> void:
 		if not form_on[t] or over:
 			continue
 		var back := 1.0 if t == 0 else -1.0
+		var adv := form_dir(t)
 		if upd:
 			var ds: Array = []
+			var head := Vector3(form_x[t], 0, form_z[t])
+			var mid := Vector3.ZERO
 			for e in units[1 - t]:
 				if not e.dead and not e.fleeing:
-					ds.append(maxf(0.0, back * (form_z[t] - e.position.z)))
+					ds.append(maxf(0.0, adv.dot(e.position - head)))
+					mid += e.position
 			ds.sort()
+			# 整阵转向：敌军大队不在正前方，就慢慢把阵面转过去（至多转五十来度；贴近了不再转，免得阵脚乱）
+			if not ds.is_empty():
+				var to: Vector3 = mid / ds.size() - head
+				to.y = 0.0
+				if to.length() > 22.0 and not form_hit[t]:
+					form_aim[t] = clampf(Vector3(0, 0, -back).signed_angle_to(to, Vector3.UP), -0.95, 0.95)
 			# 看第六近的敌人，不看最近的：一两骑冲到跟前，不至于让全阵停步
 			form_go[t] = not ds.is_empty() and float(ds[mini(5, ds.size() - 1)]) > 9.0 and back * form_z[t] > -(z_max - 30.0)
 			if ds.size() < 6 or (form_hit[t] and clock - maxf(last_hit_t, form_hit_t) > 8.0):
 				form_on[t] = false
 				continue
+		form_yaw[t] = move_toward(form_yaw[t], form_aim[t], delta * 0.14)
 		if form_go[t]:
-			form_z[t] -= back * MARCH * delta
+			form_x[t] += adv.x * MARCH * delta
+			form_z[t] += adv.z * MARCH * delta
 			form_sq[t] = move_toward(form_sq[t], 1.0, delta * 0.2)
 		else:
 			form_sq[t] = move_toward(form_sq[t], 0.72, delta * 0.15)
@@ -2954,8 +3073,15 @@ func _process(delta: float) -> void:
 	clock += delta
 	warn_t -= delta
 	_fx_tick(delta)
+	me_back = Vector3.ZERO
 	if is_instance_valid(player):
 		Sfx.listener = player.position
+		if crowded and not player.dead:      # 物理步数少于画面帧数：把你的人物摆在上一步和这一步之间，走动才不一顿一顿
+			me_back = (player.prev_pos - player.position) * (1.0 - Engine.get_physics_interpolation_fraction())
+			me_back.y = 0.0
+			if me_back.length_squared() > 2.0:      # 是挪过去的（上城、下马道）
+				me_back = Vector3.ZERO
+			player.model.position = player.global_transform.basis.inverse() * me_back
 	if siege:
 		crowd_t -= delta
 		if crowd_t <= 0.0:
@@ -3041,7 +3167,7 @@ func _update_cam(k: float) -> void:
 	if spectating and spec != null and is_instance_valid(spec):
 		cam_target = cam_target.lerp(spec.position, k * 0.3)
 	elif is_instance_valid(player) and not player.dead:
-		cam_target = cam_target.lerp(player.position, k)
+		cam_target = cam_target.lerp(player.position + me_back, k)
 	# 越肩视角：镜头略偏在右肩后方，人物不挡准星
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var dist := cam_dist + (1.6 if mounted else 0.0)
