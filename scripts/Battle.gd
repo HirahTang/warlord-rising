@@ -2164,6 +2164,10 @@ func _reinforce() -> void:
 				var rk := str(roster[ri].k)
 				wpn = "spear" if rk == "cav" else rk
 				mt = rk == "cav" and not palace and not (siege and zone != 0)
+			elif kind == "soldier" and not palace and not naval and randf() < 0.15 and not (zone != 0 and not gate_open):
+				# 后队里也有骑兵，比例和开场一样；守城的后援要城门开着才骑马出来
+				wpn = "spear" if randi() % 3 != 2 else "glaive"
+				mt = true
 			if not siege and not palace:
 				pos.y = ground_y(pos.x, pos.z)
 			var u = _add_unit(team, kind, pos, "", 50, wpn, mt, "", str(roster[ri].name) if ri >= 0 else "")

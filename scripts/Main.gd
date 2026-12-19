@@ -18,6 +18,7 @@ var first_btn: Button = null
 var stick_cd := 0.0
 var sel_slot := 0
 var sel_gen := ""
+var court_legion := -1     # 将领面板只看哪个军团（-1 全看）
 var sel_peer := ""
 var world_tab := 0      # 天下形势：0 战与和 / 1 人脉恩怨
 var sel_wf := ""
@@ -27,6 +28,7 @@ var side_scroll: ScrollContainer
 var keep_scroll := -1
 var legion_base := ""       # 组建军团：已选定的出发城（挨着不止一家敌国时还要再选讨伐谁）
 var kill_confirm := ""
+var diplo_roll := false      # 外交页：正看着天下将领名录
 var diplo_more := false      # 外交页：正看着“更多手段”
 var post_mode := ""      # 正在给所选将领挑去处："hold" 驻守 / "gov" 太守
 var sel_f := ""
@@ -672,6 +674,9 @@ func _build_court() -> void:
 	var free: Array = Game.my_free_agents()
 	if sel_gen == "" or not Game.gens.has(sel_gen) or not (mine.has(sel_gen) or caps.has(sel_gen) or free.has(sel_gen)):
 		sel_gen = ""
+	var flg: Dictionary = Game.my_legion(court_legion)
+	if flg.is_empty():
+		court_legion = -1
 	var txt := Lang.t("府库 %d 金　月入 %d\n（小城 90、中城 150、大城 230，国都另加 60）") % [int(Game.player.gold), Game.income()]
 	if sel_gen != "":
 		var gg: Dictionary = Game.gens[sel_gen]
@@ -692,6 +697,8 @@ func _build_court() -> void:
 			var p0: float = Game.recruit_chance(sel_gen, false)
 			var p1: float = Game.recruit_chance(sel_gen, true)
 			txt += Lang.t("\n招降：%s（约 %d%%）　重金：%s（约 %d%%）\n招募金谈成才付，没谈成不花钱。") % [Game.chance_text(p0), roundi(p0 * 100), Game.chance_text(p1), roundi(p1 * 100)]
+	elif not flg.is_empty():
+		txt += "\n\n" + Game.legion_text(flg) + Lang.t("\n\n下面只列这个军团的将领，帅在最前；“所在”一栏是各人眼下在哪。再点一次军团就看回全体。")
 	else:
 		txt += Lang.t("\n\n点一个人物查看详情。\n太守（★）留守本城，按防务压力截本城的税自己募兵，顶不住会上书求援；肯出几分力看忠诚。令其“伺机进取”后见有胜算会自己出兵；其余将领自己行动：或赶来随驾、与你一同出征，或去守边。\n忠诚每月向各人的底线滑落 1 点，打胜仗 +3，赏赐立升；低于 25 可能出走。")
 	post_mode = ""
@@ -709,8 +716,20 @@ func _build_court() -> void:
 		var skipped: int = mine.size() - needy.size()
 		_btn(Lang.t("赏全体（%d 人 · %d 金%s）") % [needy.size(), needy.size() * 50, Lang.t(" · %d 人已满") % skipped if skipped > 0 else ""],
 			func(): _gift_many(needy), not needy.is_empty() and gold >= needy.size() * 50)
+	# 军团一栏：点哪个军团，下面就只列它的将领
+	for lg0 in Game.my_legions():
+		var lid0 := int(lg0.id)
+		var on: bool = lid0 == court_legion
+		_btn(("▼ " if on else "▶ ") + Lang.t("%s　讨伐%s　驻%s　将领 %d 员　军资 %d 金") % [Game.legion_name(lg0), Game.fname(str(lg0.foe)), str(lg0.base), lg0.gens.size(), int(lg0.gold)], func():
+			court_legion = -1 if on else lid0
+			sel_gen = ""
+			refresh())
+	var shown: Array = mine
+	if not flg.is_empty():
+		shown = mine.filter(func(x): return flg.gens.has(x))
+		shown.sort_custom(func(x, y): return int(x == str(flg.leader)) > int(y == str(flg.leader)))
 	_trow([[Lang.t("姓名"), 130], [Lang.t("武"), 44], [Lang.t("统"), 44], [Lang.t("部曲"), 64], [Lang.t("性格"), 80], [Lang.t("忠诚"), 60], [Lang.t("所在 / 职分"), 190]])
-	for g in mine:
+	for g in shown:
 		var loy := int(Game.gens[g].get("loy", 50))
 		var where := ("★" + str(Game.gens[g].gov) + (Lang.t("·进取") if Game.gens[g].get("agg", false) else "")) if Game.is_gov_gen(g) else (Lang.t("随驾") if Game.is_follower(g) else str(Game.gens[g].city))
 		if Game.gens[g].has("tax"):
@@ -722,13 +741,15 @@ func _build_court() -> void:
 			where = str(Game.gens[g].city) + "→" + str(Game.gens[g].post.to)
 		elif not Game.legion_of(g).is_empty():
 			where = Game.legion_name(Game.legion_of(g)) + "·" + str(Game.gens[g].city)
+		elif not flg.is_empty():
+			where = Lang.t("离队·") + where
 		elif str(Game.gens[g].get("hold", "")) != "":
 			where = Lang.t("驻守") + str(Game.gens[g].city)
 		var lc := Color("#ff8a7a") if loy < 30 else (Color("#ffe08a") if loy < 50 else Color("#b8e6a0"))
 		var rb := _trow([[g, 130], [str(int(Game.gens[g].war)), 44], [str(int(Game.gens[g].lead)), 44], [str(Game.gen_men(g)), 64], [Game.trait_name(g), 80], [str(loy), 60, lc], [where, 190]], _pick_gen.bind(g), g == sel_gen)
 		if g == sel_gen:
 			focus_btn = rb
-	for g in caps + free:
+	for g in (caps + free) if flg.is_empty() else []:
 		var tag := Lang.t("〔俘〕") if caps.has(g) else Lang.t("〔在野〕")
 		var cc := Color("#c8b8ff") if caps.has(g) else Color("#b8d8ff")
 		var rb2 := _trow([[g, 130, cc], [str(int(Game.gens[g].war)), 44], [str(int(Game.gens[g].lead)), 44], [Game.trait_name(g), 80], ["—", 60], [tag + str(Game.gens[g].city), 200, cc]], _pick_gen.bind(g), g == sel_gen)
@@ -736,6 +757,11 @@ func _build_court() -> void:
 			focus_btn = rb2
 	if mine.is_empty() and caps.is_empty() and free.is_empty():
 		_trow([[Lang.t("（麾下还没有将领，也没有待发落的人。）"), 600]])
+	if sel_gen == "" and not flg.is_empty():
+		var flid := int(flg.id)
+		for amt in [100, 500]:
+			_sel_btn(Lang.t("拨给军资 %d 金") % amt, func(): _court_keep(Game.act_legion_fund(flid, amt)), gold >= amt)
+		_sel_btn(Lang.t("解散%s　（军资缴回府库）") % Game.legion_name(flg), func(): _court_keep(Game.act_legion_disband(flid)))
 	if sel_gen != "":
 		var g: String = sel_gen
 		if mine.has(g):
@@ -1098,6 +1124,12 @@ func _build_diplo() -> void:
 	else:
 		txt += Lang.t("\n\n点一家势力查看详情。")
 	hint_lbl.text = Lang.fix(txt)
+	if diplo_roll:
+		_build_roll(fs)
+		return
+	_btn(Lang.t("天下将领名录…　（%s有哪些将、在哪、谁被俘）") % (Game.fname(sel_f) if sel_f != "" else Lang.t("各家")), func():
+		diplo_roll = true
+		refresh())
 	_trow([[Lang.t("势力"), 150], [Lang.t("君主"), 110], [Lang.t("城"), 50], [Lang.t("关系"), 110], [Lang.t("战和"), 90], [Lang.t("远近"), 70]])
 	for f in fs:
 		var d2: Dictionary = Game.dip(f)
@@ -1106,6 +1138,66 @@ func _build_diplo() -> void:
 		var col := Color("#8ad8ff") if ally2 else (Color("#b8e6a0") if rv >= 25 else (Color("#ff8a7a") if rv <= -25 else Color("#e8e0d0")))
 		_trow([[Game.fname(f), 150, Game.fcolor(f).lightened(0.35)], [Game.lord_of(f), 110], [str(Game.faction_cities(f).size()), 50], ["%s %d" % [Game.rel_name(rv), rv], 110, col],
 			[Lang.t("⚔ 交战") if Game.at_war("player", f) else (Lang.t("宗主") if Game.overlord("player") == f else (Lang.t("附属国") if Game.overlord(f) == "player" else (Lang.t("余 %d 月") % int(d2.pact))) if ally2 else (Lang.t("停战") if Game.in_truce("player", f) else "—")), 90, Color("#ff8a7a") if Game.at_war("player", f) else col], [Lang.t("接壤") if Game.borders(f, "player") else Lang.t("远"), 70]], _pick_f.bind(f), f == sel_f)
+	_btn(Lang.t("返回"), func(): _set_mode(""))
+
+
+# 天下将领名录：被俘的在最前，然后各家的将（选中了一家就只看这一家），最后是在野的
+func _build_roll(fs: Array) -> void:
+	_btn(Lang.t("返回各家列表"), func():
+		diplo_roll = false
+		refresh())
+	if sel_f != "":
+		_btn(Lang.t("现只看%s——改看全天下") % Game.fname(sel_f), func():
+			sel_f = ""
+			refresh())
+	var me := str(Game.player.f)
+	var by_f := {}
+	var held: Array = []
+	var loose: Array = []
+	for g in Game.gens:
+		var gd: Dictionary = Game.gens[g]
+		if str(gd.get("held", "")) == "comp":      # 已是你的同伴，不算俘虏
+			continue
+		if str(gd.get("held", "")) != "":
+			if sel_f == "" or str(gd.held) == sel_f or str(gd.get("from", "")) == sel_f:
+				held.append(g)
+		elif str(gd.f) == "":
+			loose.append(g)
+		else:
+			if not by_f.has(str(gd.f)):
+				by_f[str(gd.f)] = []
+			by_f[str(gd.f)].append(g)
+	var side := func(f: String) -> String: return Lang.t("我方") if ((f == me and f != "") or f == "party") else (Game.fname(f) if Game.factions.has(f) else Lang.t("已亡"))
+	var mine_first := func(f: String) -> int: return 1 if (f == me and f != "") else 0
+	_trow([[Lang.t("被俘 %d 人") % held.size(), 130, Color("#c8b8ff")], [Lang.t("武"), 44], [Lang.t("统"), 44], [Lang.t("原属"), 120], [Lang.t("被谁所俘"), 120], [Lang.t("关在"), 120]])
+	held.sort_custom(func(x, y):
+		var kx: int = mine_first.call(str(Game.gens[x].get("from", ""))) * 2 + mine_first.call(str(Game.gens[x].held).replace("party", me))
+		var ky: int = mine_first.call(str(Game.gens[y].get("from", ""))) * 2 + mine_first.call(str(Game.gens[y].held).replace("party", me))
+		return kx > ky if kx != ky else int(Game.gens[x].war) > int(Game.gens[y].war))
+	for g in held:
+		var gd: Dictionary = Game.gens[g]
+		var fr := str(gd.get("from", ""))
+		_trow([[g, 130, Color("#ffe08a") if (fr == me and me != "") else Color("#c8b8ff")], [str(int(gd.war)), 44], [str(int(gd.lead)), 44], [side.call(fr) if fr != "" else Lang.t("在野"), 120],
+			[side.call(str(gd.held)), 120], [Lang.t("随军") if str(gd.held) == "party" else str(gd.city), 120]])
+	if held.is_empty():
+		_trow([[Lang.t("（眼下没有人被俘。）"), 600]])
+	for f in (fs if sel_f == "" else [sel_f]):
+		var gl: Array = by_f.get(f, [])
+		var lord: String = Game.lord_of(f)
+		gl.sort_custom(func(x, y):
+			var kx := 2 if x == lord else int(Game.is_gov_gen(x))
+			var ky := 2 if y == lord else int(Game.is_gov_gen(y))
+			return kx > ky if kx != ky else int(Game.gens[x].war) > int(Game.gens[y].war))
+		_trow([["■ " + Game.fname(f), 130, Game.fcolor(f).lightened(0.35)], [Lang.t("武"), 44], [Lang.t("统"), 44], [Lang.t("职分"), 120], [Lang.t("所在"), 120], [Lang.t("%d 员") % gl.size(), 120]])
+		for g in gl:
+			var gd: Dictionary = Game.gens[g]
+			var role := Lang.t("君主") if g == lord else ((Lang.t("太守·") + str(gd.gov)) if Game.is_gov_gen(g) else (Game.legion_name(Game.legion_of(g)) if not Game.legion_of(g).is_empty() else "—"))
+			_trow([[g, 130, Color("#f0e6d0")], [str(int(gd.war)), 44, Color("#f0e6d0")], [str(int(gd.lead)), 44, Color("#f0e6d0")], [role, 120], [str(gd.city), 120, Color("#f0e6d0")]])
+	if sel_f == "":
+		loose.sort_custom(func(x, y): return int(Game.gens[x].war) > int(Game.gens[y].war))
+		_trow([[Lang.t("在野 %d 人") % loose.size(), 130, Color("#b8d8ff")], [Lang.t("武"), 44], [Lang.t("统"), 44], [Lang.t("所在"), 120]])
+		for g in loose:
+			_trow([[g, 130, Color("#b8d8ff")], [str(int(Game.gens[g].war)), 44], [str(int(Game.gens[g].lead)), 44], [str(Game.gens[g].city), 120]])
 	_btn(Lang.t("返回"), func(): _set_mode(""))
 
 
