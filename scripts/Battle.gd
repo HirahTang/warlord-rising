@@ -31,6 +31,7 @@ var dir_arrow: Polygon2D
 var sun: DirectionalLight3D
 var cam_pos := Vector3.ZERO      # 镜头的位置和朝向，每个物理帧记一次，给士兵判断自己在不在画面里
 var cam_fwd := Vector3.FORWARD
+var huge := false             # 五百人以上：镜头外的兵算得更稀
 var sim_lod := false          # 人特别多：远处的兵隔帧才算
 var crowded := false          # 场上人多：远处的人动作更新得更稀，物理帧也放慢些
 var z_min := -68.0
@@ -2147,7 +2148,7 @@ func _spawn_all() -> void:
 	sim_lod = n[0] + n[1] > 300
 	Engine.max_physics_steps_per_frame = 2      # 卡的时候宁可慢一点，不要越补越卡
 	# 人越多，每秒算的步数越少；过了五百人只算三十步（你自己的人物在两步之间补位，见 _process）
-	var huge: bool = n[0] + n[1] > 520
+	huge = n[0] + n[1] > 520
 	Engine.physics_ticks_per_second = (30 if huge else 40) if crowded else 60
 	get_viewport().mesh_lod_threshold = 4.0 if crowded else 1.0
 	if crowded:      # 影子图少分两层：每个人少画一两遍
@@ -2652,6 +2653,8 @@ func _physics_process(delta: float) -> void:
 	cam_fwd = -cam.global_transform.basis.z
 	_grid_build()
 	_form_tick(delta)
+	if sim_lod and Engine.get_physics_frames() % 8 == 0:
+		_near_tick()
 	if crowd != null:
 		crowd.tick()
 	for a in arrows.duplicate():
@@ -2762,6 +2765,27 @@ func press_at(f) -> float:
 	if own + foe < 8:
 		return 0.0
 	return clampf((float(foe) / (own + foe) - 0.56) * 2.2, 0.0, 0.6)
+
+
+# 逐帧细算的圈子有多大：平时是你身边十米；两军挤成一团时十米内能有三百人，
+# 就把圈子收到“镜头里离你最近的 NEAR_N 个人”为止，再远的隔帧算
+const NEAR_N := 90
+var near2 := 100.0
+func _near_tick() -> void:
+	var lis: Vector3 = Sfx.listener
+	var ds: Array[float] = []
+	for tm in 2:
+		for u in units[tm]:
+			var d2: float = u.position.distance_squared_to(lis)
+			if d2 < 100.0 and not u.dead:
+				var to: Vector3 = u.position - cam_pos
+				if to.dot(cam_fwd) >= to.length() * 0.45:
+					ds.append(d2)
+	if ds.size() <= NEAR_N:
+		near2 = 100.0
+	else:
+		ds.sort()
+		near2 = maxf(25.0, ds[NEAR_N - 1])
 
 
 # 别人是挡路的障碍：朝他去的那部分速度抹掉（顺着边滑过去），已经叠在一起的再推开

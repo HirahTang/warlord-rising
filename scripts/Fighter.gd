@@ -497,14 +497,15 @@ func _physics_process(delta: float) -> void:
 	off_cam = false
 	if battle.sim_lod and not is_player and link_t < 0.0 and jump_y <= 0.0 and jump_v <= 0.0:
 		var sd := position.distance_squared_to(Sfx.listener)
-		if sd > 100.0:
+		if sd > 16.0:
 			var to: Vector3 = position - battle.cam_pos
 			var fw: Vector3 = battle.cam_fwd
 			off_cam = to.dot(fw) < to.length() * 0.45
-			sim_k = 4 if ((off_cam and sd > 400.0) or far) else 2      # 远景里的兵看不出细处：也四帧一算
-			if (Engine.get_physics_frames() + lod_id) % sim_k != 0:
-				return
-			delta *= sim_k
+			if off_cam or sd > battle.near2:      # 镜头外的四米开外就隔帧算；镜头里的看细算的圈子多大
+				sim_k = 4 if ((off_cam and sd > (64.0 if battle.huge else 400.0)) or far) else 2      # 远景里的兵看不出细处：也四帧一算
+				if (Engine.get_physics_frames() + lod_id) % sim_k != 0:
+					return
+				delta *= sim_k
 	sim_at = Engine.get_physics_frames()
 	if link_t >= 0.0:
 		link_t += delta
@@ -667,7 +668,7 @@ func _physics_process(delta: float) -> void:
 	var lod := 1
 	if not is_player:
 		if battle.crowded:      # 人多：近处才逐帧摆，镜头背后的最稀
-			lod = 1 if d2 < 81.0 else (2 if d2 < 324.0 else (3 if d2 < 1225.0 else 5))
+			lod = 1 if d2 < minf(81.0, battle.near2) else (2 if d2 < 324.0 else (3 if d2 < 1225.0 else 5))
 			if d2 > 25.0:      # 不在镜头里的（背后、两侧）最稀：混战时你身边大半的人其实不在画面里
 				var to: Vector3 = position - battle.cam_pos
 				var fw: Vector3 = battle.cam_fwd

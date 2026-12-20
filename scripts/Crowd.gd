@@ -9,6 +9,8 @@ const FAR_IN := 38.0       # 比这远：换成远景
 const FAR_OUT := 33.0      # 比这近：换回真人（留一段，免得在边上来回换）
 const POSES := 7           # 0 站 1-4 跑 5 举 6 落
 const BODY_LOD := 2        # 身体用第几级的简模
+var far_in := FAR_IN      # 实际用的远近：人特别多的仗收得更近（Battle 里设）
+var far_out := FAR_OUT
 const SCAN := 8            # 每个兵隔几帧重新看一次远近
 
 static var _cache := {}      # 装束 → [各姿势的网格]
@@ -47,8 +49,8 @@ func tick() -> void:
 		for i in POSES:
 			nn[i] = 0
 	var cp: Vector3 = battle.cam_pos
-	var in2 := FAR_IN * FAR_IN
-	var out2 := FAR_OUT * FAR_OUT
+	var in2 := far_in * far_in
+	var out2 := far_out * far_out
 	var clock: float = battle.clock
 	var frame := Engine.get_physics_frames()
 	var dt := 1.0 / Engine.physics_ticks_per_second

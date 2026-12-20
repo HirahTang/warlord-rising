@@ -1,5 +1,5 @@
 extends SceneTree
-# 量一场大战的帧率和开销： godot --path . -s tools/perf_probe.gd   （需要窗口；MODE=siege|field）
+# 量一场大战的帧率和开销： godot --path . -s tools/perf_probe.gd   （需要窗口；MODE=siege|field，MEN=n）
 var G
 var stage := 0
 var node = null
@@ -23,8 +23,11 @@ func _process(_d: float) -> bool:
 		if OS.get_environment("MODE") == "field":
 			G.leave_city()
 			var W = root.get_node("World")
-			var p: Dictionary = W.add("army", "袁绍", "", W.player_pos(), 400, {"home": "南皮", "gens": ["颜良"], "vet": 1.0, "b": {"to": "陈留"}})
+			var p: Dictionary = W.add("army", "袁绍", "", W.player_pos(), 400, {"home": "南皮", "gens": ["颜良"], "vet": 1.0, "b": {"from": "南皮", "to": "陈留"}})
 			G.fight_party(p)
+			if OS.has_environment("MEN"):      # MEN=n：两军各 n 人（量满员野战）
+				G.pending_battle.att_troops = int(OS.get_environment("MEN"))
+				G.pending_battle.def_troops = int(OS.get_environment("MEN"))
 			G.notices.clear()
 		else:
 			b = G.make_battle("陈留", "濮阳")
