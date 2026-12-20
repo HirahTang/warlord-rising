@@ -18,6 +18,7 @@ var first_btn: Button = null
 var stick_cd := 0.0
 var sel_slot := 0
 var sel_gen := ""
+var pick_legion := -1      # 正在给哪个军团改令（改讨伐对象、指定主攻）
 var court_legion := -1     # 将领面板只看哪个军团（-1 全看）
 var sel_peer := ""
 var world_tab := 0      # 天下形势：0 战与和 / 1 人脉恩怨
@@ -563,7 +564,29 @@ func refresh() -> void:
 			_btn(Lang.t("迁都【%s】　%s 兵%d") % [n, ["", Lang.t("小城"), Lang.t("中城"), Lang.t("大城")][int(Game.cities[n].size)], int(Game.cities[n].troops)], _on_city.bind(n))
 		_btn(Lang.t("取消"), func(): _set_mode(""))
 	elif mode == "post":
-		if not Game.is_lord() or not Game.gens.has(sel_gen) or Game.gens[sel_gen].f != "player":
+		if post_mode == "lfoe" or post_mode == "laim":
+			var plg: Dictionary = Game.my_legion(pick_legion)
+			if plg.is_empty():
+				_set_mode.call_deferred("court")
+			elif post_mode == "lfoe":
+				hint_lbl.text = Lang.fix(Lang.t("%s现在讨伐%s。改讨哪一家？\n只能选正与你交战、且与你接壤的；驻地够不着就移到挨着它的边城去。出征途中不能改令。") % [Game.legion_name(plg), Game.fname(str(plg.foe))])
+				_btn(Lang.t("取消　（Esc）"), func(): _set_mode("court"))
+				for fo in Game.wars_of("player"):
+					if fo == str(plg.foe) or not Game.factions.has(fo):
+						continue
+					var ok: bool = not Game.legion_bases(fo).is_empty()
+					_btn((Lang.t("讨伐%s　（%d 城）") % [Game.fname(fo), Game.faction_cities(fo).size()]) + ("" if ok else Lang.t("　不接壤")), func():
+						mode = "court"
+						_court_keep(Game.act_legion_foe(pick_legion, fo)), ok)
+			else:
+				hint_lbl.text = Lang.fix(Lang.t("在地图上点一座%s的城（亮圈的），%s就专攻这一座。\n只能选挨着你地盘的；驻地不挨着就先移过去。城一易手，军团又自行择敌。") % [Game.fname(str(plg.foe)), Game.legion_name(plg)])
+				_btn(Lang.t("取消　（Esc）"), func(): _set_mode("court"))
+				for n in Game.legion_aims(str(plg.foe)):
+					map.targets.append(n)
+					if map.targets.size() > 8:
+						continue
+					_btn(Lang.t("主攻【%s】　兵%d") % [n, int(Game.cities[n].troops)], _on_city.bind(n))
+		elif not Game.is_lord() or not Game.gens.has(sel_gen) or Game.gens[sel_gen].f != "player":
 			_set_mode.call_deferred("court")
 		elif post_mode == "legion2":
 			hint_lbl.text = Lang.fix(Lang.t("%s为帅，自【%s】出兵。\n这里挨着不止一家敌国——讨伐哪一家？") % [sel_gen, legion_base])
@@ -758,10 +781,7 @@ func _build_court() -> void:
 	if mine.is_empty() and caps.is_empty() and free.is_empty():
 		_trow([[Lang.t("（麾下还没有将领，也没有待发落的人。）"), 600]])
 	if sel_gen == "" and not flg.is_empty():
-		var flid := int(flg.id)
-		for amt in [100, 500]:
-			_sel_btn(Lang.t("拨给军资 %d 金") % amt, func(): _court_keep(Game.act_legion_fund(flid, amt)), gold >= amt)
-		_sel_btn(Lang.t("解散%s　（军资缴回府库）") % Game.legion_name(flg), func(): _court_keep(Game.act_legion_disband(flid)))
+		_legion_btns(flg, gold)
 	if sel_gen != "":
 		var g: String = sel_gen
 		if mine.has(g):
@@ -783,10 +803,7 @@ func _build_court() -> void:
 			else:
 				var lg: Dictionary = Game.legion_of(g)
 				if not lg.is_empty():
-					var lid := int(lg.id)
-					for amt in [100, 500]:
-						_sel_btn(Lang.t("拨给军资 %d 金") % amt, func(): _court_keep(Game.act_legion_fund(lid, amt)), gold >= amt)
-					_sel_btn(Lang.t("解散%s　（军资缴回府库）") % Game.legion_name(lg), func(): _court_keep(Game.act_legion_disband(lid)))
+					_legion_btns(lg, gold)
 				else:
 					_sel_btn(Lang.t("诏令组建军团，讨伐敌国…") if not Game.legion_bases().is_empty() else Lang.t("组建军团：眼下没有挨着交战之敌的边城"), func():
 						post_mode = "legion"
@@ -1221,6 +1238,24 @@ func _pick_gen(g: String) -> void:
 	kill_confirm = ""
 	keep_scroll = -2
 	refresh()
+
+
+# 一个军团的号令：拨饷、改讨伐对象、指定主攻、解散
+func _legion_btns(lg: Dictionary, gold: int) -> void:
+	var lid := int(lg.id)
+	for amt in [100, 500]:
+		_sel_btn(Lang.t("拨给军资 %d 金") % amt, func(): _court_keep(Game.act_legion_fund(lid, amt)), gold >= amt)
+	_sel_btn(Lang.t("改讨伐对象…　（现讨%s）") % Game.fname(str(lg.foe)), func():
+		pick_legion = lid
+		post_mode = "lfoe"
+		_set_mode("post"))
+	_sel_btn(Lang.t("指定主攻的城…"), func():
+		pick_legion = lid
+		post_mode = "laim"
+		_set_mode("post"))
+	if str(lg.get("aim", "")) != "":
+		_sel_btn(Lang.t("撤销主攻%s　（由军团自行择敌）") % str(lg.aim), func(): _court_keep(Game.act_legion_aim(lid, "")))
+	_sel_btn(Lang.t("解散%s　（军资缴回府库）") % Game.legion_name(lg), func(): _court_keep(Game.act_legion_disband(lid)))
 
 
 func _court_keep(msg: String) -> void:
@@ -2010,6 +2045,10 @@ func _on_city(c: String) -> void:
 		_do(Game.act_transfer(c))
 	elif mode == "post":
 		if not map.targets.has(c):
+			return
+		if post_mode == "laim":
+			mode = "court"
+			_court_keep(Game.act_legion_aim(pick_legion, c))
 			return
 		if post_mode == "legion":
 			var fs: Array = Game.legion_foes(c)

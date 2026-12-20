@@ -6915,6 +6915,96 @@ func act_legion_fund(id: int, n: int) -> String:
 	return ""
 
 
+# foe 这一家有哪些城挨着你的地盘（军团够得着的）
+func legion_aims(foe: String) -> Array:
+	var out: Array = []
+	for c in faction_cities(foe):
+		for n in adj[c]:
+			if str(cities[n].f) == "player":
+				out.append(c)
+				break
+	return out
+
+
+# 从 list 里挑一座离军团现驻地最近的城
+func _legion_nearest(lg: Dictionary, list: Array) -> String:
+	var base := str(lg.base)
+	var best := ""
+	var best_d := 9999
+	for c in list:
+		var d := post_eta(base, c) if cities.has(base) and cities[base].f == "player" else 0
+		if d < 0:
+			d = 99
+		if d < best_d:
+			best_d = d
+			best = c
+	return best
+
+
+func _legion_drop_offer(lg: Dictionary) -> void:
+	for o in offers().duplicate():
+		if str(o.kind) == "legion" and int(o.id) == int(lg.id):
+			offers().erase(o)
+	lg["asked"] = -99
+	lg["why"] = ""
+
+
+# 改讨伐对象：换一家正与你交战的；驻地够不着就移到挨着它的边城去
+func act_legion_foe(id: int, foe: String) -> String:
+	var lg := my_legion(id)
+	if lg.is_empty():
+		return ""
+	if _legion_army("player", lg) != null:
+		return Lang.t("%s正在征途，回师之后才能改令。") % legion_name(lg)
+	if not factions.has(foe) or not at_war("player", foe):
+		return Lang.t("你与%s并未交战。") % fname(foe)
+	if str(lg.foe) == foe:
+		return Lang.t("%s本就在讨伐%s。") % [legion_name(lg), fname(foe)]
+	if legion_bases(foe).is_empty():
+		return Lang.t("你的地盘与%s并不接壤，军团无路进兵。") % fname(foe)
+	lg.foe = foe
+	lg.erase("aim")
+	_legion_drop_offer(lg)
+	var msg := Lang.t("【军团】你令%s改讨%s。") % [legion_name(lg), fname(foe)]
+	if not legion_foes(str(lg.base)).has(foe):
+		var nb := _legion_nearest(lg, legion_bases(foe))
+		_legion_rebase(lg, nb)
+		msg = Lang.t("【军团】你令%s改讨%s，移驻%s。") % [legion_name(lg), fname(foe), nb]
+	add_log(msg)
+	changed.emit()
+	return ""
+
+
+# 指定主攻的城（c 为空：撤销，由军团自行择敌）；驻地不挨着就移到挨着它的边城去
+func act_legion_aim(id: int, c: String) -> String:
+	var lg := my_legion(id)
+	if lg.is_empty():
+		return ""
+	if _legion_army("player", lg) != null:
+		return Lang.t("%s正在征途，回师之后才能改令。") % legion_name(lg)
+	if c == "":
+		lg.erase("aim")
+		_legion_drop_offer(lg)
+		add_log(Lang.t("【军团】你令%s自行择敌而攻。") % legion_name(lg))
+		changed.emit()
+		return ""
+	if not cities.has(c) or str(cities[c].f) != str(lg.foe):
+		return Lang.t("%s不是%s的城。") % [c, fname(str(lg.foe))]
+	var near: Array = adj[c].filter(func(n): return str(cities[n].f) == "player")
+	if near.is_empty():
+		return Lang.t("%s不挨着你的地盘，军团够不着。") % c
+	lg["aim"] = c
+	_legion_drop_offer(lg)
+	var msg := Lang.t("【军团】你令%s主攻%s。") % [legion_name(lg), c]
+	if not near.has(str(lg.base)):
+		var nb := _legion_nearest(lg, near)
+		_legion_rebase(lg, nb)
+		msg = Lang.t("【军团】你令%s主攻%s，移驻%s。") % [legion_name(lg), c, nb]
+	add_log(msg)
+	changed.emit()
+	return ""
+
+
 # 解散：军资缴回府库，将领留在驻地驻守
 func act_legion_disband(id: int) -> String:
 	var lg := my_legion(id)
@@ -6946,9 +7036,12 @@ func legion_text(lg: Dictionary) -> String:
 		st = Lang.t("新败休整（还要 %d 个月）") % int(lg.rest)
 	elif str(lg.get("why", "")) != "":
 		st = str(lg.why)
+	var foe_txt := fname(str(lg.foe))
+	if str(lg.get("aim", "")) != "":
+		foe_txt += Lang.t("（主攻%s）") % str(lg.aim)
 	return Lang.t("【%s】讨伐%s　驻%s（守军 %d）
 将领：%s
-军资 %d 金　%s") % [legion_name(lg), fname(str(lg.foe)), str(lg.base),
+军资 %d 金　%s") % [legion_name(lg), foe_txt, str(lg.base),
 		int(cities[lg.base].troops) if cities.has(str(lg.base)) else 0, "、".join(lg.gens), int(lg.gold), st]
 
 
@@ -6984,6 +7077,19 @@ func _my_legion_month() -> void:
 		lg.rest = maxi(0, int(lg.get("rest", 0)) - 1)
 		if int(lg.rest) > 0:
 			continue
+		# 你指定的主攻之城：易手了就作罢；驻地不挨着它就先移过去
+		var aim := str(lg.get("aim", ""))
+		if aim != "" and (not cities.has(aim) or str(cities[aim].f) != foe):
+			add_log(Lang.t("【军团】%s已不在%s手中，%s改为自行择敌。") % [aim, fname(foe), legion_name(lg)])
+			lg.erase("aim")
+			aim = ""
+		if aim != "" and cities.has(base) and cities[base].f == "player" and not adj[base].has(aim):
+			var near: Array = adj[aim].filter(func(n): return str(cities[n].f) == "player")
+			if not near.is_empty():
+				var nb := _legion_nearest(lg, near)
+				_legion_rebase(lg, nb)
+				add_log(Lang.t("【军团】%s移驻%s，准备进攻%s。") % [legion_name(lg), nb, aim])
+				continue
 		# 驻地丢了、或这里已碰不到敌人：移到挨着敌人的边城去
 		if not cities.has(base) or cities[base].f != "player" or not legion_foes(base).has(foe):
 			var best := ""
@@ -7015,7 +7121,7 @@ func _my_legion_month() -> void:
 			if str(cities[n].f) != foe:
 				continue
 			var pd := maxf(float(cities[n].troops), 6.0) * (1.0 + best_lead(city_gens(n)) / 150.0) * 1.15
-			if target == "" or pd < need:
+			if n == aim or (target != aim and pd < need) or target == "":      # 有指定的主攻就打它，否则挑最弱的
 				need = pd
 				target = n
 		var levy := maxi(0, int(ceil(need * 1.05 / mult)) - force)      # 要有一成以上的胜算才动
