@@ -55,6 +55,7 @@ var blocking := false
 var block_t := 0.0
 var block_cd := 0.0
 var prev_pos := Vector3.ZERO      # 上一步物理帧时站在哪（只给你自己的人物记，画面帧之间补位用）
+var press := 0.0          # 这一带敌众我寡到什么地步：接战时按这个往后让
 var guard_at := -1.0      # 看准了对手这一招：再过这么久举挡，正好架在落点上
 var hitstop := 0.0        # 这一下结果了对手：兵器在他身上顿一顿再收
 var cur_move := ""
@@ -790,6 +791,7 @@ func _ai(delta: float) -> Vector3:
 	think -= delta
 	if think <= 0.0:
 		think = randf_range(0.35, 0.6)
+		press = battle.press_at(self) if (battle.open_field and not is_general and not mounted and not in_squad) else 0.0
 		if not (los_hold > 0.0 and target != null and is_instance_valid(target) and not target.dead):
 			target = battle.nearest_enemy(self)
 			los_cd = 0.0
@@ -885,7 +887,7 @@ func _ai(delta: float) -> Vector3:
 	if td <= reach:
 		if cd <= 0.0 and attack_t < 0.0 and not blocking:
 			start_attack(["slash_r", "slash_l", "chop", "thrust"][randi() % 4] if weapon != "spear" else ("thrust" if randf() < 0.75 else "chop"))
-		return Vector3.ZERO
+		return -mv_to.normalized() * press if press > 0.0 else Vector3.ZERO
 	return mv_to.normalized() * move_speed * (0.5 if blocking else 1.0)
 
 

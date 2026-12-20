@@ -2698,6 +2698,26 @@ func _grid_build() -> void:
 				grid[k] = [u]
 
 
+# 阵线上的压力：这人周围二十来米里敌我各有多少。敌人多出一截，这一带就顶不住——边打边退，阵线被一步步压回去
+func press_at(f) -> float:
+	var cx := int(floor(f.position.x / TGRID))
+	var cz := int(floor(f.position.z / TGRID))
+	var own := 0
+	var foe := 0
+	var mine: Dictionary = team_grid[f.team]
+	var theirs: Dictionary = team_grid[1 - f.team]
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var k := (cx + dx) * 4096 + cz + dz
+			if mine.has(k):
+				own += mine[k].size()
+			if theirs.has(k):
+				foe += theirs[k].size()
+	if own + foe < 8:
+		return 0.0
+	return clampf((float(foe) / (own + foe) - 0.56) * 2.2, 0.0, 0.6)
+
+
 # 别人是挡路的障碍：朝他去的那部分速度抹掉（顺着边滑过去），已经叠在一起的再推开
 func crowd_block(f, v: Vector3, delta: float) -> Vector3:
 	var px: float = f.position.x

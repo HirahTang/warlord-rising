@@ -919,9 +919,67 @@ func _build_horse(col: Color) -> void:
 		small.append(part(saddle, armor("stirrup"), mat(Color("#3a3c44"), 0.7), Vector3(sx * 0.34, 0.79, -0.02)))      # 马镫
 	for mi in small:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# 辔头：跟着马头的骨头走（鼻革、颊革、额革、项革，缰绳搭在颈上）
+	var hb := horse_skel.find_bone("Head")
+	if hb >= 0:
+		var ba := BoneAttachment3D.new()
+		ba.bone_name = "Head"
+		horse_skel.add_child(ba)
+		var bm := MeshInstance3D.new()
+		bm.mesh = _bridle_mesh(horse_skel.get_bone_global_rest(hb))
+		if _bridle_mat == null:
+			_bridle_mat = mat(Color("#3a2618")).duplicate()
+			_bridle_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		bm.material_override = _bridle_mat
+		bm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bm.visibility_range_end = 45.0
+		ba.add_child(bm)
 	horse_ap.play("Armature|Idle")
 	horse_clip = "Armature|Idle"
 	horse_ap.advance(randf() * 3.0)
+
+
+# 辔头的皮带：点都按马骨架的静止姿势量（骨架里 -y 朝前、z 朝上），再换到马头那根骨头的坐标里
+static var _bridle: ArrayMesh
+static var _bridle_mat: StandardMaterial3D
+static func _bridle_mesh(head_rest: Transform3D) -> ArrayMesh:
+	if _bridle != null:
+		return _bridle
+	var inv := head_rest.affine_inverse()
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: Array = []
+	var nx := 0.0036
+	var ny := -0.0448
+	segs.append([Vector3(-nx, ny, 0.0606), Vector3(nx, ny, 0.0606)])      # 鼻革
+	segs.append([Vector3(-nx, ny, 0.0518), Vector3(nx, ny, 0.0518)])
+	for sx in [-1.0, 1.0]:
+		segs.append([Vector3(sx * nx, ny, 0.0518), Vector3(sx * nx, ny, 0.0606)])
+		segs.append([Vector3(sx * nx, ny, 0.0570), Vector3(sx * 0.0058, -0.0398, 0.0640)])      # 颊革
+		segs.append([Vector3(sx * 0.0058, -0.0398, 0.0640), Vector3(sx * 0.0036, -0.0386, 0.0672)])      # 项革
+		segs.append([Vector3(sx * 0.0056, -0.0408, 0.0648), Vector3(0, -0.0416, 0.0668)])      # 额革
+		segs.append([Vector3(sx * nx, ny, 0.0535), Vector3(sx * 0.0048, -0.0300, 0.0600)])      # 缰绳
+		segs.append([Vector3(sx * 0.0048, -0.0300, 0.0600), Vector3(0, -0.0205, 0.0628)])
+	segs.append([Vector3(-0.0036, -0.0386, 0.0672), Vector3(0.0036, -0.0386, 0.0672)])
+	var w := 0.00035
+	for sg in segs:
+		var a: Vector3 = sg[0]
+		var b: Vector3 = sg[1]
+		var d := (b - a).normalized()
+		var u := d.cross(Vector3(1, 0, 0) if absf(d.x) < 0.9 else Vector3(0, 0, 1)).normalized() * w
+		var v := d.cross(u).normalized() * w
+		var c: Array = []
+		for e in [a, b]:
+			for q in [u + v, u - v, -u - v, -u + v]:
+				c.append(inv * (e + q))
+		for k in 4:
+			var k2 := (k + 1) % 4
+			var nrm: Vector3 = (c[k2] - c[k]).cross(c[k + 4] - c[k]).normalized()
+			for idx in [k, k2, k + 4, k2, k2 + 4, k + 4]:
+				st.set_normal(nrm)
+				st.add_vertex(c[idx])
+	_bridle = st.commit()
+	return _bridle
 
 
 func set_weapon(w: String) -> void:
