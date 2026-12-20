@@ -1058,54 +1058,100 @@ func _standard(pos: Vector3, f: String, h := 11.0) -> void:
 	var fg: Color = em.fg
 	var fw := 3.0
 	var fh := 4.2
+	var tail := 0.9
 	_mesh(HumanoidScript.cyl(0.09, 0.11, h), Color("#3a2a1a"), pos + Vector3(0, h / 2, 0))
 	_mesh(HumanoidScript.ball(0.2), Color("#d9b04a"), pos + Vector3(0, h + 0.1, 0))
-	var c := pos + Vector3(fw / 2 + 0.1, h - fh / 2 - 0.2, 0)
-	_mesh(HumanoidScript.box(Vector3(fw, fh, 0.06)), bg, c)
-	for sy in [-1.0, 1.0]:      # 上下镶边
-		_mesh(HumanoidScript.box(Vector3(fw, 0.16, 0.08)), fg.lerp(bg, 0.25), c + Vector3(0, sy * (fh / 2 - 0.08), 0))
-	for k in 3:                 # 旗脚飘带
-		_mesh(HumanoidScript.box(Vector3(0.5, 0.9, 0.05)), bg.darkened(0.15), c + Vector3(-fw / 2 + 0.55 + k * 0.95, -fh / 2 - 0.4, 0))
-	var mid := c + Vector3(0, 0.1, 0)
-	for sz in [-1.0, 1.0]:
-		var at := mid + Vector3(0, 0, sz * 0.05)
-		match str(em.shape):
+	# 整面旗（底色、镶边、徽记、名号、旗脚）画成一张图贴在一块细分的布上，随风一起飘
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(fw, fh + tail)
+	pm.orientation = PlaneMesh.FACE_Z
+	pm.subdivide_width = 14
+	pm.subdivide_depth = 10
+	var fl := _mesh(pm, bg, pos + Vector3(fw / 2 + 0.1, h - (fh + tail) / 2 - 0.2, 0))
+	if std_shader == null:
+		std_shader = Shader.new()
+		std_shader.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform sampler2D tex : source_color, filter_linear, repeat_disable;\nuniform float ph = 0.0;\nvarying float fold;\n" \
+			+ "void vertex() {\n\tfloat k = UV.x;\n\tfloat w = sin(TIME * 2.6 + ph - UV.x * 5.0 + UV.y * 1.8);\n\tfloat w2 = sin(TIME * 4.3 + ph * 1.7 - UV.x * 9.0 - UV.y * 2.5);\n\tVERTEX.z += (w * 0.36 + w2 * 0.1) * k;\n\tVERTEX.x -= k * k * 0.22 * (1.0 + w * 0.4);\n\tVERTEX.y -= k * 0.16 * (1.0 + sin(TIME * 1.7 + ph));\n\tfold = (w + w2 * 0.4) * k;\n}\n" \
+			+ "void fragment() {\n\tvec2 uv = UV;\n\tif (!FRONT_FACING) uv.x = 1.0 - uv.x;\n\tvec4 c = texture(tex, uv);\n\tif (c.a < 0.5) discard;\n\tALBEDO = c.rgb * (0.88 + 0.14 * fold);\n\tROUGHNESS = 0.9;\n}\n"
+	var sm := ShaderMaterial.new()
+	sm.shader = std_shader
+	sm.set_shader_parameter("tex", _standard_tex(f, em, fw, fh, tail))
+	sm.set_shader_parameter("ph", pos.x * 0.7 + pos.z * 0.3)
+	fl.material_override = sm
+
+
+var std_shader: Shader = null
+var std_tex := {}
+
+
+# 帅旗的旗面图：每个势力画一次
+func _standard_tex(f: String, em: Dictionary, fw: float, fh: float, tail: float) -> Texture2D:
+	if std_tex.has(f):
+		return std_tex[f]
+	var u := 128.0      # 每米多少像素
+	var vp := SubViewport.new()
+	vp.size = Vector2i(int(fw * u), int((fh + tail) * u))
+	vp.transparent_bg = true
+	vp.disable_3d = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var cv := FlagFace.new()
+	cv.size = Vector2(vp.size)
+	cv.bg = em.bg
+	cv.fg = em.fg
+	cv.text = Lang.fix(str(em.text))
+	cv.shape = str(em.shape)
+	cv.fw = fw
+	cv.fh = fh
+	cv.tail = tail
+	cv.u = u
+	vp.add_child(cv)
+	add_child(vp)
+	var t := vp.get_texture()
+	std_tex[f] = t
+	return t
+
+
+class FlagFace extends Control:
+	var bg: Color
+	var fg: Color
+	var text := ""
+	var shape := ""
+	var fw := 3.0
+	var fh := 4.2
+	var tail := 0.9
+	var u := 128.0
+
+	func _draw() -> void:
+		var w := fw * u
+		var hh := fh * u
+		draw_rect(Rect2(0, 0, w, hh), bg)
+		var edge := fg.lerp(bg, 0.25)
+		draw_rect(Rect2(0, 0, w, 0.16 * u), edge)
+		draw_rect(Rect2(0, hh - 0.16 * u, w, 0.16 * u), edge)
+		for k in 3:      # 旗脚飘带
+			draw_rect(Rect2((0.3 + k * 0.95) * u, hh - 1.0, 0.5 * u, tail * u), bg.darkened(0.15))
+		var c := Vector2(w / 2, hh / 2 - 0.1 * u)
+		match shape:
 			"ring":
-				var tm := TorusMesh.new()
-				tm.inner_radius = 1.0
-				tm.outer_radius = 1.18
-				tm.rings = 20
-				tm.ring_segments = 6
-				_mesh(tm, fg, at).rotation.x = PI / 2
+				draw_arc(c, 1.09 * u, 0.0, TAU, 64, fg, 0.18 * u, true)
 			"disc":
-				_mesh(HumanoidScript.cyl(1.0, 1.0, 0.03, 24), fg if str(em.text) == "" else Color("#ffd24a"), at).rotation.x = PI / 2
+				draw_circle(c, 1.0 * u, fg if text == "" else Color("#ffd24a"))
 			"star":
 				for k in 4:
-					_mesh(HumanoidScript.box(Vector3(2.3, 0.3, 0.03)), fg, at).rotation.z = k * PI / 4
-				_mesh(HumanoidScript.cyl(0.45, 0.45, 0.05, 16), fg, at).rotation.x = PI / 2
+					var d := Vector2.RIGHT.rotated(k * PI / 4) * 1.15 * u
+					draw_line(c - d, c + d, fg, 0.3 * u, true)
+				draw_circle(c, 0.45 * u, fg)
 			"wheel":
-				var wm := TorusMesh.new()
-				wm.inner_radius = 0.9
-				wm.outer_radius = 1.1
-				wm.rings = 24
-				wm.ring_segments = 6
-				_mesh(wm, fg, at).rotation.x = PI / 2
+				draw_arc(c, 1.0 * u, 0.0, TAU, 64, fg, 0.2 * u, true)
 				for k in 6:
-					_mesh(HumanoidScript.box(Vector3(2.0, 0.09, 0.03)), fg, at).rotation.z = k * PI / 6
-				_mesh(HumanoidScript.cyl(0.22, 0.22, 0.05, 12), fg, at).rotation.x = PI / 2
-		if str(em.text) != "":
-			var lb := Label3D.new()
-			lb.text = Lang.fix(str(em.text))
-			lb.font = Game.font
-			lb.font_size = 220 if str(em.text).length() <= 1 else (120 if str(em.text).length() == 2 else 72)
-			lb.pixel_size = 0.011
-			lb.modulate = fg
-			lb.outline_size = 0
-			lb.double_sided = false
-			lb.shaded = false
-			lb.position = mid + Vector3(0, 0, sz * 0.09)
-			lb.rotation.y = 0.0 if sz > 0 else PI
-			world.add_child(lb)
+					var d := Vector2.RIGHT.rotated(k * PI / 6) * 1.0 * u
+					draw_line(c - d, c + d, fg, 0.09 * u, true)
+				draw_circle(c, 0.22 * u, fg)
+		if text != "" and Game.font != null:
+			var fs := int((2.4 if text.length() <= 1 else (1.32 if text.length() == 2 else 0.79)) * u)
+			var asc: float = Game.font.get_ascent(fs)
+			var dsc: float = Game.font.get_descent(fs)
+			draw_string(Game.font, Vector2(0, c.y + (asc - dsc) / 2), text, HORIZONTAL_ALIGNMENT_CENTER, w, fs, fg)
 
 
 # 城郭样式：跟着城池所在的文化区和年代走
@@ -2925,9 +2971,12 @@ func drop_horse(at: Vector3, ry: float, col: Color, team: int) -> void:
 	hp.build_horse_only(colors[team], col)
 	hp.position = at + Vector3(0, 0.25, 0)
 	hp.rotation = Vector3(0, ry, PI / 2)
-	get_tree().create_timer(14.0).timeout.connect(func():
-		if is_instance_valid(hp):
-			hp.queue_free())
+	var tm := Timer.new()      # 计时器挂在马身上：战场提前收掉时跟着一起没
+	tm.wait_time = 14.0
+	tm.one_shot = true
+	tm.autostart = true
+	hp.add_child(tm)
+	tm.timeout.connect(hp.queue_free)
 
 
 # 亲手击破的敌人有机会留下兵器或战马
