@@ -1547,6 +1547,28 @@ Only those at war with you and bordering your lands; if its base cannot reach th
 只能选挨着你地盘的；驻地不挨着就先移过去。城一易手，军团又自行择敌。": "Click a city of %s on the map (ringed) and %s will go for that one.
 Only cities bordering your lands; if its base is not adjacent it moves first. Once the city changes hands the legion picks its own targets again.",
 	"主攻【%s】　兵%d": "Main target [%s]  troops %d",
+	"【同伴%s升到 %d 级】
+
+属性点 +%d　技能点 +%d
+到“人物”页（C）里点同伴的名字分配。": "[Companion %s reached level %d]
+
+Attribute points +%d  Skill points +%d
+Open the Character page (C) and click their name to spend them.",
+	"%s　【同伴】　%d 级　经验 %d / %d": "%s  [Companion]  Level %d  XP %d / %d",
+	"每月 %d 金%s
+你打仗得多少经验，没负伤的同伴也得多少。
+标“队伍”的技能，你和同伴里谁最高就按谁的算；负伤的不算。": "%d gold a month%s
+Unwounded companions earn the same battle XP you do.
+Skills marked Party use the highest level among you and your companions; the wounded do not count.",
+	"技能　（可分配 %d 点；每项至多到所属属性的十分之一）": "Skills  (%d to spend; each capped at one tenth of its attribute)",
+	"　队伍 %d": "  party %d",
+	"〔队伍〕": "[Party] ",
+	"　靠%s": "  via %s",
+	"同伴每升一级也得 1 点属性、2 点技能。铁骨、强击、步战是同伴自己上阵用的；标“队伍”的技能替全队出力。": "Companions also get 1 attribute point and 2 skill points per level. Ironflesh, Power Strike and Athletics are for their own fighting; skills marked Party work for the whole party.",
+	"上阵时的生命与出手的力道；铁骨、强击、步战的上限": "Health and striking power in battle; caps Ironflesh, Power Strike and Athletics",
+	"战术、练兵、攻城的上限": "Caps Tactics, Trainer and Assault",
+	"行军、辎重、医术、疗伤、掠夺的上限": "Caps Pathfinding, Baggage, Surgery, Wound Treatment and Looting",
+	"交易、看管俘虏的上限": "Caps Trade and Prisoner Keeping",
 	"战国 · 七雄争霸": "300 BC · Age of the Successors",
 	"汉末 · 董卓进京": "AD 190 · Rome at Its Height",
 	"隋末唐初 · 群雄竞起": "AD 617 · The Last War of Antiquity",

@@ -1091,28 +1091,65 @@ func apply_squad(res: Array, won: bool) -> void:
 
 # ───────────── 等级、属性、技能 ─────────────
 
-func plv() -> int:
-	return int(player.get("lv", 1))
+# 下面这几个函数的 who：空 = 你自己；否则是同伴的名字
+func ch(who := "") -> Dictionary:
+	return player if who == "" else comp(who)
 
 
-# 20 级以前每级多要 50 点；之后几乎不再涨（每级只多 1 点），到 60 级升一级也就两三场仗
-func xp_need() -> int:
-	return 60 + mini(plv(), 20) * 50 + maxi(0, plv() - 20)
+func plv(who := "") -> int:
+	return int(ch(who).get("lv", 1))
 
 
-func attr(a: String) -> int:
-	return int(player.get(a, 10))
+# 每升一级多要 50 点经验，越往后越难
+func xp_need(who := "") -> int:
+	return 60 + plv(who) * 50
 
 
+# 同伴的武力、统率是将领那一套（几十到一百）；智谋、魅力头一回用到时按名字定下来
+func attr(a: String, who := "") -> int:
+	if who == "":
+		return int(player.get(a, 10))
+	var c := comp(who)
+	if c.is_empty():
+		return 0
+	if not c.has(a):
+		c[a] = 30 + int(hash(who + "|" + a) % 41)
+	return int(c[a])
+
+
+# 自己学到几级（不算同伴帮衬）
+func sk_own(id: String, who := "") -> int:
+	return int(ch(who).get("skills", {}).get(id, 0))
+
+
+# 实际起作用的技能级数：队伍技能取你和没负伤的同伴里最高的
 func sk(id: String) -> int:
-	return int(player.get("skills", {}).get(id, 0))
+	var n := int(player.get("skills", {}).get(id, 0))
+	if DB.PARTY_SKILLS.has(id):
+		for c in player.get("companions", []):
+			if float(c.get("w", 0.0)) <= 0.0:
+				n = maxi(n, int(c.get("skills", {}).get(id, 0)))
+	return n
 
 
-func skill_cap(id: String) -> int:
-	return clampi(attr(str(DB.SKILLS[id][1])) / 5, 1, 10)
+# 这项队伍技能眼下是哪位同伴在撑着（是你自己就返回空）
+func sk_from(id: String) -> String:
+	var n := sk_own(id)
+	var who := ""
+	if DB.PARTY_SKILLS.has(id):
+		for c in comps():
+			if float(c.get("w", 0.0)) <= 0.0 and int(c.get("skills", {}).get(id, 0)) > n:
+				n = int(c.skills[id])
+				who = str(c.name)
+	return who
 
 
-# 打仗得经验；够了就升级，每级 1 点属性、2 点技能，到人物页里分配
+func skill_cap(id: String, who := "") -> int:
+	var a := str(DB.SKILLS[id][1])
+	return clampi(attr(a, who) / (5 if who == "" else 10), 1, 10)
+
+
+# 打仗得经验；够了就升级，每级 1 点属性、2 点技能，到人物页里分配。没负伤的同伴同得一份
 func gain_xp(n: int) -> void:
 	player["xp"] = int(player.get("xp", 0)) + n
 	var ups := 0
@@ -1124,26 +1161,46 @@ func gain_xp(n: int) -> void:
 		ups += 1
 	if ups > 0:
 		notices.append(Lang.t("【升到 %d 级】\n\n属性点 +%d　技能点 +%d\n到“人物”页（C）里分配。") % [plv(), ups, ups * 2])
+	for c in comps():
+		if float(c.get("w", 0.0)) > 0.0:
+			continue
+		var cn := str(c.name)
+		c["xp"] = int(c.get("xp", 0)) + n
+		var cu := 0
+		while int(c.xp) >= xp_need(cn):
+			c.xp = int(c.xp) - xp_need(cn)
+			c["lv"] = plv(cn) + 1
+			c["ap"] = int(c.get("ap", 0)) + 1
+			c["sp"] = int(c.get("sp", 0)) + 2
+			cu += 1
+		if cu > 0:
+			notices.append(Lang.t("【同伴%s升到 %d 级】\n\n属性点 +%d　技能点 +%d\n到“人物”页（C）里点同伴的名字分配。") % [cn, plv(cn), cu, cu * 2])
 
 
-func act_attr(a: String) -> String:
-	if int(player.get("ap", 0)) <= 0:
+func act_attr(a: String, who := "") -> String:
+	var c := ch(who)
+	if c.is_empty():
+		return ""
+	if int(c.get("ap", 0)) <= 0:
 		return Lang.t("没有属性点了。升级才有。")
-	player.ap = int(player.ap) - 1
-	player[a] = attr(a) + int(DB.ATTRS[a][1])
+	c.ap = int(c.ap) - 1
+	c[a] = attr(a, who) + (int(DB.ATTRS[a][1]) if who == "" else 2)
 	changed.emit()
 	return ""
 
 
-func act_skill(id: String) -> String:
-	if int(player.get("sp", 0)) <= 0:
+func act_skill(id: String, who := "") -> String:
+	var c := ch(who)
+	if c.is_empty() or (who != "" and not DB.COMP_SKILLS.has(id)):
+		return ""
+	if int(c.get("sp", 0)) <= 0:
 		return Lang.t("没有技能点了。升级才有。")
-	if sk(id) >= skill_cap(id):
-		return Lang.t("%s已到上限 %d 级：先把%s提上去。") % [str(DB.SKILLS[id][0]), skill_cap(id), str(DB.ATTRS[DB.SKILLS[id][1]][0])]
-	if not player.has("skills"):
-		player["skills"] = {}
-	player.sp = int(player.sp) - 1
-	player.skills[id] = sk(id) + 1
+	if sk_own(id, who) >= skill_cap(id, who):
+		return Lang.t("%s已到上限 %d 级：先把%s提上去。") % [str(DB.SKILLS[id][0]), skill_cap(id, who), str(DB.ATTRS[DB.SKILLS[id][1]][0])]
+	if not c.has("skills"):
+		c["skills"] = {}
+	c.sp = int(c.sp) - 1
+	c.skills[id] = sk_own(id, who) + 1
 	changed.emit()
 	return ""
 

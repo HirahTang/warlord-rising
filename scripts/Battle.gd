@@ -2174,11 +2174,19 @@ func _spawn_all() -> void:
 		var gl: Array = gen_lists[team]
 		for i in gl.size():
 			var g = Game.gens.get(gl[i], null)
-			var war := int(g.war) if g != null else Game.comp_war(str(gl[i]))
+			var is_comp: bool = team == pteam and not Game.comp(str(gl[i])).is_empty()      # 同伴（酒肆结识的，或劝降的敌将）
+			var war := Game.comp_war(str(gl[i])) if (is_comp or g == null) else int(g.war)
 			var gcoat := str(Game.item(str(DB.GENERAL_HORSES.get(gl[i], ""))).get("col", ""))
 			var grow := i / 8      # 将多了分排站，一排八员
 			var gin := mini(8, gl.size() - grow * 8)
-			_add_unit(team, "general", Vector3((i % 8 - (gin - 1) / 2.0) * 6.0, 0, z0 - back * (2.0 - grow * 4.0)), gl[i], war, _general_weapon(gl[i]), (war >= 80 or gcoat != "") and not palace, gcoat)
+			var gu = _add_unit(team, "general", Vector3((i % 8 - (gin - 1) / 2.0) * 6.0, 0, z0 - back * (2.0 - grow * 4.0)), gl[i], war, _general_weapon(gl[i]), (war >= 80 or gcoat != "") and not palace, gcoat)
+			if is_comp:      # 同伴自己练的本事：铁骨、强击、步战
+				var csk: Dictionary = Game.comp(str(gl[i])).get("skills", {})
+				gu.max_hp += int(csk.get("iron", 0)) * 8.0
+				gu.hp = gu.max_hp
+				gu.dmg *= 1.0 + int(csk.get("strike", 0)) * 0.06
+				gu.move_speed *= 1.0 + int(csk.get("athletics", 0)) * 0.03
+				gu.foot_speed *= 1.0 + int(csk.get("athletics", 0)) * 0.03
 			gens_alive[team] += 1
 			had_gens[team] = true
 		var big_squad: bool = team == pteam and ridx.size() > 24      # 亲兵多了就居中列阵

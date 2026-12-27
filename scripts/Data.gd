@@ -135,6 +135,10 @@ const SKILLS := {
 	"persuade": ["劝降", "cha", "每级俘虏多 5% 的机会肯跟你"],
 	"jail": ["看管俘虏", "cha", "每级多押 8 名俘虏"],
 }
+# 队伍技能：你和没负伤的同伴里谁最高就按谁的算
+const PARTY_SKILLS := ["tactics", "train", "engineer", "path", "pack", "surgery", "treat", "loot", "trade", "jail"]
+# 同伴学得了的技能：自己上阵用得上的三样，加上队伍技能
+const COMP_SKILLS := ["iron", "strike", "athletics", "tactics", "train", "engineer", "path", "pack", "surgery", "treat", "loot", "trade", "jail"]
 const VILLAGE_SUFFIX := [["东乡", 1.0, 0.0], ["西亭", -1.0, 0.0], ["南聚", 0.0, -1.0], ["北里", 0.0, 1.0]]
 const FACE_NAMES := ["脸宽", "脸长", "胖瘦", "年岁", "方圆", "下颌", "下巴", "下巴前突", "颧骨", "鼻宽", "鼻梁", "鼻长", "眼睛", "眼角", "嘴宽", "唇厚", "眉高", "眉形"]
 const WSLOTS := ["w1", "w2", "w3", "w4"]      # 四格兵器栏：兵器、弓、箭、盾都放这里

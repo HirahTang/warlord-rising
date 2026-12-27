@@ -21,6 +21,7 @@ var model = null
 var model_sig := ""
 var spin := 0.0
 var confirm_sell := ""
+var char_who := ""      # 人物页看的是谁：空 = 你自己，否则是同伴的名字
 var focus_key := ""
 var tiles: Array = []
 
@@ -790,49 +791,89 @@ func _build_econ() -> void:
 
 # ── 人物页：等级、属性、技能 ──
 func _build_char() -> void:
-	var p: Dictionary = Game.player
+	if char_who != "" and Game.comp(char_who).is_empty():
+		char_who = ""
+	var who := char_who
+	var p: Dictionary = Game.ch(who)
 	var ap := int(p.get("ap", 0))
 	var sp := int(p.get("sp", 0))
-	_title(Lang.t("%s　【%s】　%d 级　经验 %d / %d") % [str(p.name), Game.rank_name(), Game.plv(), int(p.get("xp", 0)), Game.xp_need()], Vector2(0, 0), 640)
 	var info := Label.new()
 	info.position = Vector2(0, 34)
-	info.size = Vector2(600, 84)
+	info.size = Vector2(640, 84)
 	info.add_theme_font_size_override("font_size", 17)
 	info.add_theme_color_override("font_color", Color("#e8dcc0"))
-	info.text = Lang.fix(Lang.t("所属 %s　功勋 %d　斩获 %d\n体力 %d　军资 %d　随军 %d / %d\n打仗得经验：亲手斩获、击破敌将、得胜都算。") % [Game.fname(str(p.f)), int(p.merit), int(p.kills), int(p.hp), int(p.gold), Game.squad_size(), Game.squad_cap()])
+	if who == "":
+		_title(Lang.t("%s　【%s】　%d 级　经验 %d / %d") % [str(p.name), Game.rank_name(), Game.plv(), int(p.get("xp", 0)), Game.xp_need()], Vector2(0, 0), 640)
+		info.text = Lang.fix(Lang.t("所属 %s　功勋 %d　斩获 %d\n体力 %d　军资 %d　随军 %d / %d\n打仗得经验：亲手斩获、击破敌将、得胜都算。") % [Game.fname(str(p.f)), int(p.merit), int(p.kills), int(p.hp), int(p.gold), Game.squad_size(), Game.squad_cap()])
+	else:
+		var cw := float(p.get("w", 0.0))
+		_title(Lang.t("%s　【同伴】　%d 级　经验 %d / %d") % [who, Game.plv(who), int(p.get("xp", 0)), Game.xp_need(who)], Vector2(0, 0), 640)
+		info.text = Lang.fix(Lang.t("每月 %d 金%s\n你打仗得多少经验，没负伤的同伴也得多少。\n标“队伍”的技能，你和同伴里谁最高就按谁的算；负伤的不算。") % [int(p.get("wage", 0)) * 2, (Lang.t("　负伤（还要养 %d 天）") % ceili(cw)) if cw > 0.0 else ""])
 	body.add_child(info)
-	_title(Lang.t("属性　（可分配 %d 点）") % ap, Vector2(0, 130), 600)
-	var va := _rows(Vector2(0, 166), Vector2(600, 370))
+	var off := 0.0
+	if not Game.comps().is_empty():      # 有同伴：加一排名字，点谁看谁
+		off = 56.0
+		var vw := _rows(Vector2(0, 120), Vector2(640, 52))
+		var wrow := HBoxContainer.new()
+		wrow.add_theme_constant_override("separation", 8)
+		vw.add_child(wrow)
+		var names: Array = [""]
+		for cd in Game.comps():
+			names.append(str(cd.name))
+		for nm in names:
+			var pts := int(Game.ch(nm).get("ap", 0)) + int(Game.ch(nm).get("sp", 0))
+			var lab: String = (str(Game.player.name) if nm == "" else nm) + ("  ●" if pts > 0 else "")
+			_act(wrow, "ch:w:" + nm, ("▶ " if nm == who else "") + lab, false, func():
+				char_who = nm
+				refresh(), 140)
+	_title(Lang.t("属性　（可分配 %d 点）") % ap, Vector2(0, 130 + off), 600)
+	var va := _rows(Vector2(0, 166 + off), Vector2(600, 370 - off))
 	for a in DB.ATTRS:
 		var ad: Array = DB.ATTRS[a]
-		var row := _row(va, "%s　%d" % [Lang.t(str(ad[0])), Game.attr(a)], 150, Color("#ffd98a"))
-		var t := _act(row, "ch:a:" + str(a), "+%d" % int(ad[1]), ap <= 0, func():
-			_say(Game.act_attr(a))
+		var row := _row(va, "%s　%d" % [Lang.t(str(ad[0])), Game.attr(a, who)], 150, Color("#ffd98a"))
+		var t := _act(row, "ch:a:" + str(a), "+%d" % (int(ad[1]) if who == "" else 2), ap <= 0, func():
+			_say(Game.act_attr(a, who))
 			Game.save_game()
 			refresh(), 70)
-		t.mouse_entered.connect(func(): tip.text = Lang.fix("[font_size=22]%s[/font_size]\n%s" % [Lang.t(str(ad[0])), Lang.t(str(ad[2]))]))
-		t.focus_entered.connect(func(): tip.text = Lang.fix("[font_size=22]%s[/font_size]\n%s" % [Lang.t(str(ad[0])), Lang.t(str(ad[2]))]))
+		var desc: String = Lang.t(str(ad[2])) if who == "" else Lang.t(str(COMP_ATTR_TIP[a]))
+		t.mouse_entered.connect(func(): tip.text = Lang.fix("[font_size=22]%s[/font_size]\n%s" % [Lang.t(str(ad[0])), desc]))
+		t.focus_entered.connect(func(): tip.text = Lang.fix("[font_size=22]%s[/font_size]\n%s" % [Lang.t(str(ad[0])), desc]))
 		var dl := Label.new()
-		dl.text = Lang.fix(Lang.t(str(ad[2])))
+		dl.text = Lang.fix(desc)
 		dl.add_theme_font_size_override("font_size", 15)
 		dl.add_theme_color_override("font_color", Color("#b8ad98"))
 		row.add_child(dl)
-	_title(Lang.t("技能　（可分配 %d 点；每项至多到所属属性的五分之一）") % sp, Vector2(660, 0), 680)
+	_title((Lang.t("技能　（可分配 %d 点；每项至多到所属属性的五分之一）") if who == "" else Lang.t("技能　（可分配 %d 点；每项至多到所属属性的十分之一）")) % sp, Vector2(660, 0), 680)
 	var vs := _rows(Vector2(660, 38), Vector2(680, 500))
-	for id in DB.SKILLS:
+	for id in (DB.SKILLS.keys() if who == "" else DB.COMP_SKILLS):
 		var sd: Array = DB.SKILLS[id]
-		var cap: int = Game.skill_cap(id)
-		var row2 := _row(vs, "%s　%d / %d" % [Lang.t(str(sd[0])), Game.sk(id), cap], 190, Color("#f0e6d0") if Game.sk(id) > 0 else Color("#b8ad98"))
-		_act(row2, "ch:s:" + str(id), "+1", sp <= 0 or Game.sk(id) >= cap, func():
-			_say(Game.act_skill(id))
+		var cap: int = Game.skill_cap(id, who)
+		var own: int = Game.sk_own(id, who)
+		var party: bool = DB.PARTY_SKILLS.has(id)
+		var txt := "%s　%d / %d" % [Lang.t(str(sd[0])), own, cap]
+		if who == "" and Game.sk_from(id) != "":
+			txt += Lang.t("　队伍 %d") % Game.sk(id)
+		var row2 := _row(vs, txt, 190, Color("#f0e6d0") if own > 0 else Color("#b8ad98"))
+		_act(row2, "ch:s:" + str(id), "+1", sp <= 0 or own >= cap, func():
+			_say(Game.act_skill(id, who))
 			Game.save_game()
 			refresh(), 60)
 		var dl2 := Label.new()
-		dl2.text = Lang.fix("%s　（%s）" % [Lang.t(str(sd[2])), Lang.t(str(DB.ATTRS[sd[1]][0]))])
+		dl2.text = Lang.fix("%s%s　（%s）" % [Lang.t("〔队伍〕") if party else "", Lang.t(str(sd[2])), Lang.t(str(DB.ATTRS[sd[1]][0]))])
+		if who == "" and Game.sk_from(id) != "":
+			dl2.text += Lang.fix(Lang.t("　靠%s") % Game.sk_from(id))
 		dl2.add_theme_font_size_override("font_size", 15)
 		dl2.add_theme_color_override("font_color", Color("#b8ad98"))
 		row2.add_child(dl2)
-	tip.text = Lang.fix(Lang.t("每升一级得 1 点属性、2 点技能。武力还能在城里“训练武艺”练，统率还能靠打胜仗、“研习兵法”长。"))
+	tip.text = Lang.fix(Lang.t("每升一级得 1 点属性、2 点技能。武力还能在城里“训练武艺”练，统率还能靠打胜仗、“研习兵法”长。") if who == "" else Lang.t("同伴每升一级也得 1 点属性、2 点技能。铁骨、强击、步战是同伴自己上阵用的；标“队伍”的技能替全队出力。"))
+
+
+const COMP_ATTR_TIP := {
+	"war": "上阵时的生命与出手的力道；铁骨、强击、步战的上限",
+	"lead": "战术、练兵、攻城的上限",
+	"wit": "行军、辎重、医术、疗伤、掠夺的上限",
+	"cha": "交易、看管俘虏的上限",
+}
 
 
 # 当按钮用的格子
